@@ -43,6 +43,9 @@ type StreamConverter struct {
 	terminalSent bool            // claudeTerminal already emitted message_delta (Flush must still close with message_stop)
 	flushed      bool            // Flush already ran (one-shot guard)
 	respText     strings.Builder // openai-response accumulated output_text
+
+	reasoningIndex int             // announced reasoning item index (-1 until reasoning_content)
+	respReasoning  strings.Builder // openai-response accumulated reasoning_content
 }
 
 // streamTool accumulates one upstream tool_calls index; args collects
@@ -63,10 +66,11 @@ type streamTool struct {
 // tools must be the context populated by BuildRequest for this request.
 func NewStreamConverter(sourceFormat string, tools ...*shared.ResponseTools) *StreamConverter {
 	return &StreamConverter{
-		responseTools: shared.ResponseToolContext(tools),
-		sourceFormat:  sourceFormat,
-		msgIndex:      -1,
-		tools:         map[int64]*streamTool{},
+		responseTools:  shared.ResponseToolContext(tools),
+		sourceFormat:   sourceFormat,
+		msgIndex:       -1,
+		reasoningIndex: -1,
+		tools:          map[int64]*streamTool{},
 	}
 }
 
@@ -189,8 +193,9 @@ type ccToolCallDelta struct {
 }
 
 type ccDelta struct {
-	Content   string            `json:"content"`
-	ToolCalls []ccToolCallDelta `json:"tool_calls"`
+	ReasoningContent string            `json:"reasoning_content"`
+	Content          string            `json:"content"`
+	ToolCalls        []ccToolCallDelta `json:"tool_calls"`
 }
 
 type ccChunkChoice struct {
@@ -449,6 +454,16 @@ func (sc *StreamConverter) responsesLine(line string) ([][]byte, *errclass.Error
 		return events, nil
 	}
 	choice := chunk.Choices[0]
+	if text := choice.Delta.ReasoningContent; text != "" {
+		if sc.reasoningIndex < 0 {
+			sc.reasoningIndex = sc.nextIndex
+			sc.nextIndex++
+			events = append(events, sc.responsesEm().ItemAdded(sc.reasoningIndex, reasoningItem(sc.id, "")))
+			events = append(events, shared.SSEEvent("response.reasoning_summary_part.added", map[string]any{"type": "response.reasoning_summary_part.added", "item_id": reasoningIDPrefix + sc.id, "output_index": sc.reasoningIndex, "summary_index": 0, "part": map[string]any{"type": "summary_text", "text": ""}}))
+		}
+		sc.respReasoning.WriteString(text)
+		events = append(events, shared.SSEEvent("response.reasoning_summary_text.delta", map[string]any{"type": "response.reasoning_summary_text.delta", "item_id": reasoningIDPrefix + sc.id, "output_index": sc.reasoningIndex, "summary_index": 0, "delta": text}))
+	}
 	if choice.Delta.Content != "" {
 		if sc.msgIndex < 0 {
 			sc.msgIndex = sc.nextIndex
@@ -547,9 +562,23 @@ func (sc *StreamConverter) responsesTerminal() [][]byte {
 	}
 	usage := shared.NewResponsesUsageFrom(input, outputTokens, details)
 	items := oa.Render()
+	if sc.reasoningIndex >= 0 {
+		index := min(sc.reasoningIndex, len(items))
+		items = append(items, nil)
+		copy(items[index+1:], items[index:])
+		items[index] = reasoningItem(sc.id, sc.respReasoning.String())
+	}
 	em := sc.responsesEm()
 	var events [][]byte
 	for idx, item := range items {
+		if idx == sc.reasoningIndex {
+			text := sc.respReasoning.String()
+			events = append(events,
+				shared.SSEEvent("response.reasoning_summary_text.done", map[string]any{"type": "response.reasoning_summary_text.done", "item_id": reasoningIDPrefix + sc.id, "output_index": idx, "summary_index": 0, "text": text}),
+				shared.SSEEvent("response.reasoning_summary_part.done", map[string]any{"type": "response.reasoning_summary_part.done", "item_id": reasoningIDPrefix + sc.id, "output_index": idx, "summary_index": 0, "part": map[string]any{"type": "summary_text", "text": text}}),
+				em.ItemDone(idx, item))
+			continue
+		}
 		v, ok := item.(shared.RespItem)
 		if !ok {
 			continue
