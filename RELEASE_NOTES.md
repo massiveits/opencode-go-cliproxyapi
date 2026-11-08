@@ -1,3 +1,9 @@
+## Empty responses on Chat Completions and Messages models
+
+### Bug Fixes
+
+- Read context/output limits and modalities from the nested `limit` and `modalities` objects in the OpenCode Go `/models` catalog, so registered models carry them again. Flat fields remain a fallback; malformed or non-positive values are ignored with a diagnostic. Without the limits, clients fell back to small output caps (from upstream v0.2.3).
+
 ## Native quota provider
 
 ### Changes
