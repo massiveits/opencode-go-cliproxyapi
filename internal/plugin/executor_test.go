@@ -484,6 +484,36 @@ func TestExecutorUpstreamUserAgentCapture(t *testing.T) {
 		}
 	})
 
+	t.Run("preserved nominal stream", func(t *testing.T) {
+		m, f := newStreamManager(t, streamScript{upstreamID: "ua-preserved-up"})
+		resp, err := m.HandleCall("executor.execute_stream", execStreamReqBodyWithUA("opencode-go/glm-5.3", "openai", body, "ua-preserved-down", "Nominal-AI-Provider-OpenCode/1.1.2"))
+		if err != nil || !decodeEnv(t, resp).OK {
+			t.Fatalf("execute_stream: %v %s", err, resp)
+		}
+		calls := f.callsOf(pluginabi.MethodHostHTTPDoStream)
+		if len(calls) != 1 {
+			t.Fatalf("do_stream calls = %d, want 1", len(calls))
+		}
+		if got := wireUserAgent(t, decodePayload(t, calls[0])); got != "Nominal-AI-Provider-OpenCode/1.1.2" {
+			t.Fatalf("stream upstream User-Agent = %q, want preserved Nominal UA", got)
+		}
+	})
+
+	t.Run("absent inbound stamped stream", func(t *testing.T) {
+		m, f := newStreamManager(t, streamScript{upstreamID: "ua-absent-up"})
+		resp, err := m.HandleCall("executor.execute_stream", execStreamReqBodyWithUA("opencode-go/glm-5.3", "openai", body, "ua-absent-down", ""))
+		if err != nil || !decodeEnv(t, resp).OK {
+			t.Fatalf("execute_stream: %v %s", err, resp)
+		}
+		calls := f.callsOf(pluginabi.MethodHostHTTPDoStream)
+		if len(calls) != 1 {
+			t.Fatalf("do_stream calls = %d, want 1", len(calls))
+		}
+		if got := wireUserAgent(t, decodePayload(t, calls[0])); got != stampedUA {
+			t.Fatalf("stream upstream User-Agent = %q, want stamped %q", got, stampedUA)
+		}
+	})
+
 	t.Run("curl inbound stamped stream", func(t *testing.T) {
 		m, f := newStreamManager(t, streamScript{upstreamID: "ua-up"})
 		resp, err := m.HandleCall("executor.execute_stream", execStreamReqBodyWithUA("opencode-go/glm-5.3", "openai", body, "ua-down", "curl/8.7.1"))
