@@ -243,10 +243,13 @@ func assertSessionHeaders(t *testing.T, wire map[string]any, wantSession, wantAu
 	} else if got, ok := headers["X-Api-Key"]; !ok || got.([]any)[0].(string) != testKey {
 		t.Fatalf("x-api-key missing: %v", headers)
 	}
-	for _, forbidden := range []string{"X-Opencode-Client", "X-Opencode-Request", "X-Opencode-Project", "User-Agent"} {
+	for _, forbidden := range []string{"X-Opencode-Client", "X-Opencode-Request", "X-Opencode-Project"} {
 		if _, ok := headers[forbidden]; ok {
 			t.Fatalf("forbidden header %q present: %v", forbidden, headers)
 		}
+	}
+	if got := headers["User-Agent"].([]any)[0].(string); got != "opencode-go-cliproxyapi/0.2.2" {
+		t.Fatalf("User-Agent = %q, want stamped plugin UA when inbound UA is absent", got)
 	}
 }
 
@@ -369,6 +372,132 @@ func TestExecutorSessionInputsPropagateInBothModes(t *testing.T) {
 		t.Fatalf("do_stream calls = %d, want 1", len(calls))
 	}
 	assertSessionHeaders(t, decodePayload(t, calls[0]), "header-stream", "Bearer "+testKey)
+}
+
+func execReqBodyWithUA(model, format string, body []byte, userAgent string) []byte {
+	headers := http.Header{}
+	if userAgent != "" {
+		headers.Set("User-Agent", userAgent)
+	}
+	b, _ := json.Marshal(executorRequest{ExecutorRequest: pluginapi.ExecutorRequest{
+		AuthProvider: ProviderID, AuthAttributes: map[string]string{"api_key": testKey},
+		Model: model, SourceFormat: format, OriginalRequest: body,
+		Headers: headers,
+	}})
+	return b
+}
+
+func execStreamReqBodyWithUA(model, format string, body []byte, downStreamID, userAgent string) []byte {
+	headers := http.Header{}
+	if userAgent != "" {
+		headers.Set("User-Agent", userAgent)
+	}
+	b, _ := json.Marshal(executorRequest{
+		ExecutorRequest: pluginapi.ExecutorRequest{
+			AuthProvider: ProviderID, AuthAttributes: map[string]string{"api_key": testKey},
+			Model: model, SourceFormat: format, OriginalRequest: body, Stream: true,
+			Headers: headers,
+		},
+		StreamID: downStreamID,
+	})
+	return b
+}
+
+func wireUserAgent(t *testing.T, wire map[string]any) string {
+	t.Helper()
+	headers, ok := wire["headers"].(map[string]any)
+	if !ok {
+		t.Fatalf("headers missing: %v", wire)
+	}
+	vals, ok := headers["User-Agent"].([]any)
+	if !ok || len(vals) == 0 {
+		t.Fatalf("User-Agent missing: %v", headers)
+	}
+	return vals[0].(string)
+}
+
+const stampedUA = "opencode-go-cliproxyapi/0.2.2"
+
+func TestUpstreamUserAgentSelection(t *testing.T) {
+	if catalog.UpstreamUserAgent != pluginName+"/"+pluginVersion {
+		t.Fatalf("catalog stamped UA %q drifted from pluginName/pluginVersion %q", catalog.UpstreamUserAgent, pluginName+"/"+pluginVersion)
+	}
+	cases := []struct{ inbound, want string }{
+		{"Nominal-AI-Provider-OpenCode/1.1.2", "Nominal-AI-Provider-OpenCode/1.1.2"},
+		{"  Nominal-AI-Provider-OpenCode/1.1.2  ", "Nominal-AI-Provider-OpenCode/1.1.2"},
+		{"opencode/latest/2.1.4/cli", "opencode/latest/2.1.4/cli"},
+		{"", stampedUA},
+		{"   ", stampedUA},
+		{"curl/8.7.1", stampedUA},
+		{"Curl/8.7.1", stampedUA},
+		{"python-requests/2.32.3", stampedUA},
+		{"Go-http-client/1.1", stampedUA},
+		{"okhttp/4.12.0", stampedUA},
+		{"axios/1.7.9", stampedUA},
+	}
+	for _, c := range cases {
+		if got := upstreamUserAgent(c.inbound); got != c.want {
+			t.Errorf("upstreamUserAgent(%q) = %q, want %q", c.inbound, got, c.want)
+		}
+	}
+}
+
+func TestExecutorUpstreamUserAgentCapture(t *testing.T) {
+	body := []byte(`{"messages":[{"role":"user","content":"ua"}]}`)
+
+	for _, route := range []struct{ name, model string }{
+		{"chat", "opencode-go/glm-5.3"},
+		{"messages", "opencode-go/minimax-m3"},
+		{"responses", "opencode-go/gpt-5.6-luna"},
+	} {
+		t.Run("preserved nominal/"+route.name, func(t *testing.T) {
+			m, f := newExecManager(t)
+			resp, err := m.HandleCall("executor.execute", execReqBodyWithUA(route.model, "openai", body, "Nominal-AI-Provider-OpenCode/1.1.2"))
+			if err != nil || !decodeEnv(t, resp).OK {
+				t.Fatalf("execute: %v %s", err, resp)
+			}
+			if got := wireUserAgent(t, lastWire(t, f, pluginabi.MethodHostHTTPDo)); got != "Nominal-AI-Provider-OpenCode/1.1.2" {
+				t.Fatalf("upstream User-Agent = %q, want preserved Nominal UA", got)
+			}
+		})
+	}
+
+	t.Run("curl inbound stamped non-stream", func(t *testing.T) {
+		m, f := newExecManager(t)
+		resp, err := m.HandleCall("executor.execute", execReqBodyWithUA("opencode-go/glm-5.3", "openai", body, "curl/8.7.1"))
+		if err != nil || !decodeEnv(t, resp).OK {
+			t.Fatalf("execute: %v %s", err, resp)
+		}
+		if got := wireUserAgent(t, lastWire(t, f, pluginabi.MethodHostHTTPDo)); got != stampedUA {
+			t.Fatalf("upstream User-Agent = %q, want stamped %q", got, stampedUA)
+		}
+	})
+
+	t.Run("absent inbound stamped non-stream", func(t *testing.T) {
+		m, f := newExecManager(t)
+		resp, err := m.HandleCall("executor.execute", execReqBodyWithUA("opencode-go/glm-5.3", "openai", body, ""))
+		if err != nil || !decodeEnv(t, resp).OK {
+			t.Fatalf("execute: %v %s", err, resp)
+		}
+		if got := wireUserAgent(t, lastWire(t, f, pluginabi.MethodHostHTTPDo)); got != stampedUA {
+			t.Fatalf("upstream User-Agent = %q, want stamped %q", got, stampedUA)
+		}
+	})
+
+	t.Run("curl inbound stamped stream", func(t *testing.T) {
+		m, f := newStreamManager(t, streamScript{upstreamID: "ua-up"})
+		resp, err := m.HandleCall("executor.execute_stream", execStreamReqBodyWithUA("opencode-go/glm-5.3", "openai", body, "ua-down", "curl/8.7.1"))
+		if err != nil || !decodeEnv(t, resp).OK {
+			t.Fatalf("execute_stream: %v %s", err, resp)
+		}
+		calls := f.callsOf(pluginabi.MethodHostHTTPDoStream)
+		if len(calls) != 1 {
+			t.Fatalf("do_stream calls = %d, want 1", len(calls))
+		}
+		if got := wireUserAgent(t, decodePayload(t, calls[0])); got != stampedUA {
+			t.Fatalf("stream upstream User-Agent = %q, want stamped %q", got, stampedUA)
+		}
+	})
 }
 
 func TestExecuteChatRoute(t *testing.T) {
@@ -1381,8 +1510,11 @@ func TestConvertNonStreamSeamBranches(t *testing.T) {
 	if got := catalog.JoinUpstreamURL("https://gw.test/", "/v1/responses"); got != "https://gw.test/responses" {
 		t.Fatalf("url join = %q", got)
 	}
-	if got := upstreamAuthHeaders(catalog.RouteChatCompletions, "k", "session"); got.Get("Authorization") != "Bearer k" || got.Get("x-opencode-session") != "session" {
+	if got := upstreamAuthHeaders(catalog.RouteChatCompletions, "k", "session", ""); got.Get("Authorization") != "Bearer k" || got.Get("x-opencode-session") != "session" || got.Get("User-Agent") != stampedUA {
 		t.Fatalf("bearer headers = %v", got)
+	}
+	if got := upstreamAuthHeaders(catalog.RouteMessages, "k", "session", "Nominal-AI-Provider-OpenCode/1.1.2"); got.Get("User-Agent") != "Nominal-AI-Provider-OpenCode/1.1.2" {
+		t.Fatalf("messages headers = %v, want preserved UA", got)
 	}
 	// Adapters own status classification uniformly (§7).
 	if _, eErr := convertNonStream(catalog.RouteMessages, "claude", http.StatusServiceUnavailable, []byte("upstream down")); eErr == nil ||

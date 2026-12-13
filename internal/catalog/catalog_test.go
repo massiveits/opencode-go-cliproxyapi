@@ -104,6 +104,9 @@ func TestRefreshRequestShape(t *testing.T) {
 	if got := req.Headers.Get("Accept"); got != "application/json" {
 		t.Errorf("Accept = %q", got)
 	}
+	if got := req.Headers.Get("User-Agent"); got != "opencode-go-cliproxyapi/0.2.2" {
+		t.Errorf("User-Agent = %q, want stamped plugin UA", got)
+	}
 }
 
 func TestRefreshSuccess(t *testing.T) {
