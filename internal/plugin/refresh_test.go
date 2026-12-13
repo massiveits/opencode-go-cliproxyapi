@@ -139,8 +139,17 @@ func TestRefreshUnsupportedLogQuotesNewlineIDs(t *testing.T) {
 	if err := json.Unmarshal(logCalls[0], &req); err != nil {
 		t.Fatalf("decode host.log payload: %v", err)
 	}
-	if req.Message != "unsupported models excluded from routable catalog" {
+	if !strings.HasPrefix(req.Message, "unsupported models excluded from routable catalog") {
 		t.Fatalf("unexpected log message: %q", req.Message)
+	}
+	// The host journal renders only the message text (fields are dropped),
+	// so the message itself must name what was excluded and why — with the
+	// ID %q-quoted, never a raw newline (log injection, CWE-117).
+	if strings.ContainsRune(req.Message, '\n') {
+		t.Fatalf("message contains raw newline (log injection): %q", req.Message)
+	}
+	if want := fmt.Sprintf("%q: no route determined", evilID); !strings.Contains(req.Message, want) {
+		t.Fatalf("message must name the excluded model and reason; got %q, want substring %q", req.Message, want)
 	}
 	modelsField, _ := req.Fields["models"].(string)
 	if strings.ContainsRune(modelsField, '\n') {
