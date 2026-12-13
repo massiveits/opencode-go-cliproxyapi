@@ -111,7 +111,7 @@ func (m *Manager) handleExecute(request []byte) ([]byte, error) {
 	resp, err := m.bridge.Do(ctx, pluginapi.HTTPRequest{
 		Method:  http.MethodPost,
 		URL:     url,
-		Headers: upstreamAuthHeaders(res.rec.Protocol, res.key, sessionID),
+		Headers: upstreamAuthHeaders(res.rec.Protocol, res.key, sessionID, req.Headers.Get("User-Agent")),
 		Body:    upstreamBody,
 	})
 	if err != nil {
@@ -145,7 +145,36 @@ func buildUpstreamRequest(route catalog.Route, upstreamModel, sourceFormat strin
 	return nil, errclass.Translation("unsupported route")
 }
 
-func upstreamAuthHeaders(route catalog.Route, key, sessionID string) http.Header {
+// genericUserAgentPrefixes are inbound User-Agent prefixes that name a
+// generic HTTP library rather than the calling client. OpenCode Go
+// requires clients to identify themselves with their own user agent, so
+// a generic or absent inbound UA is never forwarded upstream.
+var genericUserAgentPrefixes = []string{
+	"curl/",
+	"python-requests",
+	"go-http-client",
+	"okhttp",
+	"axios/",
+}
+
+// upstreamUserAgent returns the User-Agent to send upstream: the inbound
+// UA trimmed, when it is present and non-generic, otherwise this
+// plugin's own name/version stamp.
+func upstreamUserAgent(inbound string) string {
+	ua := strings.TrimSpace(inbound)
+	if ua == "" {
+		return catalog.UpstreamUserAgent
+	}
+	lower := strings.ToLower(ua)
+	for _, prefix := range genericUserAgentPrefixes {
+		if strings.HasPrefix(lower, prefix) {
+			return catalog.UpstreamUserAgent
+		}
+	}
+	return ua
+}
+
+func upstreamAuthHeaders(route catalog.Route, key, sessionID, inboundUserAgent string) http.Header {
 	var h http.Header
 	if route == catalog.RouteMessages {
 		h = messages.AuthHeaders(key)
@@ -154,6 +183,7 @@ func upstreamAuthHeaders(route catalog.Route, key, sessionID string) http.Header
 		h = chatcompletions.AuthHeaders(key)
 	}
 	h.Set("x-opencode-session", sessionID)
+	h.Set("User-Agent", upstreamUserAgent(inboundUserAgent))
 	return h
 }
 
@@ -377,7 +407,7 @@ func (m *Manager) executeStream(req executorRequest) ([]byte, error) {
 	st, _, id, err := m.bridge.DoStream(ctx, pluginapi.HTTPRequest{
 		Method:  http.MethodPost,
 		URL:     url,
-		Headers: upstreamAuthHeaders(res.rec.Protocol, res.key, sessionID),
+		Headers: upstreamAuthHeaders(res.rec.Protocol, res.key, sessionID, req.Headers.Get("User-Agent")),
 		Body:    upstreamBody,
 	})
 	debugTrace("executor stream DoStream status=%d upstreamID=%s err=%v", st, id, err)

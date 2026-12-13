@@ -29,6 +29,13 @@ import (
 // max-response-bytes stays meaningful for completions elsewhere.
 const catalogBudgetFloor = 16 << 20
 
+// UpstreamUserAgent identifies this plugin on upstream calls that have no
+// inbound client User-Agent to preserve (the catalog fetch). Executor
+// calls stamp the same value when the inbound UA is absent or generic;
+// a plugin-package test pins it to pluginName+"/"+pluginVersion so the
+// two cannot drift.
+const UpstreamUserAgent = "opencode-go-cliproxyapi/0.2.2"
+
 // Route is the upstream protocol a model is served through (FR-004).
 type Route string
 
@@ -196,6 +203,7 @@ func (m *Manager) Refresh(ctx context.Context, apiKey string) error {
 		Headers: http.Header{
 			"Authorization": []string{"Bearer " + apiKey},
 			"Accept":        []string{"application/json"},
+			"User-Agent":    []string{UpstreamUserAgent},
 		},
 	}
 	resp, err := m.client.Do(ctx, req)
