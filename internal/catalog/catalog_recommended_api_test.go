@@ -25,11 +25,11 @@ func TestRecommendedAPIRouting(t *testing.T) {
 	mustRefresh(t, m)
 
 	want := map[string]Route{
-		"muse-ember-1.1-free":   RouteResponses,
-		"beam-contributor":      RouteChatCompletions,
-		"subq-savant-1.4-free":  RouteResponses,
-		"minimax-m4":            RouteChatCompletions,
-		"brand-new-family-1":    RouteMessages,
+		"muse-ember-1.1-free":  RouteResponses,
+		"beam-contributor":     RouteChatCompletions,
+		"subq-savant-1.4-free": RouteResponses,
+		"minimax-m4":           RouteChatCompletions,
+		"brand-new-family-1":   RouteMessages,
 	}
 	if len(m.Models()) != len(want) {
 		t.Fatalf("routable = %+v, want %d models", m.Models(), len(want))
