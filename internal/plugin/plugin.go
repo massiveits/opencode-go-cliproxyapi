@@ -546,7 +546,11 @@ func refreshOnce(parent context.Context, mgr *catalog.Manager, bridge *HostBridg
 		if len(warnings) > 0 {
 			fields["warnings"] = strings.Join(warnings, "; ")
 		}
-		_ = bridge.Log("warn", "unsupported models excluded from routable catalog", fields)
+		// The host journal renders only the message text and drops the
+		// structured fields, so the message itself carries the quoted
+		// model-and-reason list; each ID is %q-quoted above, so no raw
+		// newline can forge log lines (CWE-117).
+		_ = bridge.Log("warn", "unsupported models excluded from routable catalog: "+strings.Join(parts, ", "), fields)
 	} else if len(warnings) > 0 {
 		_ = bridge.Log("warn", "catalog normalization warnings",
 			map[string]any{"warnings": strings.Join(warnings, "; ")})
