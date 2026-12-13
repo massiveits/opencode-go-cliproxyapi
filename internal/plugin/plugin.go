@@ -542,7 +542,8 @@ func refreshOnce(parent context.Context, mgr *catalog.Manager, bridge *HostBridg
 		for i, u := range uns {
 			parts[i] = fmt.Sprintf("%q: %s", u.UpstreamID, u.Reason)
 		}
-		fields := map[string]any{"models": strings.Join(parts, ", ")}
+		joined := strings.Join(parts, ", ")
+		fields := map[string]any{"models": joined}
 		if len(warnings) > 0 {
 			fields["warnings"] = strings.Join(warnings, "; ")
 		}
@@ -550,7 +551,7 @@ func refreshOnce(parent context.Context, mgr *catalog.Manager, bridge *HostBridg
 		// structured fields, so the message itself carries the quoted
 		// model-and-reason list; each ID is %q-quoted above, so no raw
 		// newline can forge log lines (CWE-117).
-		_ = bridge.Log("warn", "unsupported models excluded from routable catalog: "+strings.Join(parts, ", "), fields)
+		_ = bridge.Log("warn", "unsupported models excluded from routable catalog: "+joined, fields)
 	} else if len(warnings) > 0 {
 		_ = bridge.Log("warn", "catalog normalization warnings",
 			map[string]any{"warnings": strings.Join(warnings, "; ")})

@@ -100,16 +100,19 @@ type HostClient interface {
 // reasoning/tool_calling flags the plugin does not act on — are ignored via
 // json tags. Modality metadata accepts both spellings.
 type rawModel struct {
-	ID               string       `json:"id"`
-	RecommendedAPI   *string      `json:"recommended_api"`
-	DisplayName      string       `json:"display_name"`
-	ContextLength    int64        `json:"context_length"`
-	MaxOutputTokens  int64        `json:"max_output_tokens"`
-	InputModes       []string     `json:"input_modes"`
-	OutputModes      []string     `json:"output_modes"`
-	InputModalities  []string     `json:"input_modalities"`
-	OutputModalities []string     `json:"output_modalities"`
-	Thinking         *rawThinking `json:"thinking"`
+	ID string `json:"id"`
+	// RecommendedAPI stays raw so field presence is exact: nil means the
+	// key was absent, while a present empty, null or non-string value is
+	// still a present (and therefore unsupported) recommendation.
+	RecommendedAPI   json.RawMessage `json:"recommended_api"`
+	DisplayName      string          `json:"display_name"`
+	ContextLength    int64           `json:"context_length"`
+	MaxOutputTokens  int64           `json:"max_output_tokens"`
+	InputModes       []string        `json:"input_modes"`
+	OutputModes      []string        `json:"output_modes"`
+	InputModalities  []string        `json:"input_modalities"`
+	OutputModalities []string        `json:"output_modalities"`
+	Thinking         *rawThinking    `json:"thinking"`
 }
 
 // rawThinking tolerantly decodes the optional per-model thinking object;
@@ -274,11 +277,13 @@ func (m *Manager) swap(entries []rawModel, extraWarns ...string) {
 			continue
 		}
 		seen[e.ID] = true
-		route, endpoint, ok, warn, reason := m.resolve(e)
-		if warn != "" {
-			warns = append(warns, warn)
+		res := m.resolve(e)
+		route, endpoint := res.route, res.endpoint
+		if res.warn != "" {
+			warns = append(warns, res.warn)
 		}
-		if !ok {
+		if !res.ok {
+			reason := res.reason
 			if reason == "" {
 				reason = "no route determined"
 			}
@@ -372,38 +377,61 @@ func (m *Manager) protocolEnabled(r Route) bool {
 	return true
 }
 
+// resolveResult bundles the outcomes of one route resolution so a new
+// diagnostic cannot silently shift positional returns.
+type resolveResult struct {
+	route    Route
+	endpoint string
+	ok       bool
+	// warn is a snapshot diagnostic recorded when ok (user overrides).
+	warn string
+	// reason explains an exclusion when not ok (empty only for the plain
+	// no-route-determined case, which swap names).
+	reason string
+}
+
 // resolve applies route priority strictly: user override, then the
 // catalogue's published recommended_api when the field is present, then
 // the compatibility table (family prefixes) only when the field is
-// absent, then none (arch §5). A present but unsupported recommended_api
-// (systemone, embeddings, ...) excludes the model with a diagnostic
-// naming the value; it does not fall through to the prefix table, so a
-// decision or embeddings model sharing a chat family's prefix is not
-// misrouted. The reason return carries that diagnostic (empty when the
-// model routes or when no route was determined at all).
-func (m *Manager) resolve(e rawModel) (Route, string, bool, string, string) {
+// absent, then none (arch §5). Presence is literal: a present value must
+// be exactly one of the three supported protocol names. Anything else —
+// systemone, embeddings, an empty string, null, a non-string, or a
+// differently-cased/padded spelling — excludes the model with a
+// diagnostic naming the value; it does not fall through to the prefix
+// table, so a decision or embeddings model sharing a chat family's
+// prefix is not misrouted.
+func (m *Manager) resolve(e rawModel) resolveResult {
 	if o, ok := m.cfg.RouteOverrides[e.ID]; ok {
 		// Spec 04 §5: an override MUST be visible in diagnostics. Load
 		// validation (spec 04 §6) guarantees a known protocol, so the
 		// map lookup above is the only decision point here.
-		return Route(o.Protocol), o.Endpoint, true, fmt.Sprintf(
-			"model %q routed via user override (%s %s)", e.ID, o.Protocol, o.Endpoint), ""
+		return resolveResult{
+			route:    Route(o.Protocol),
+			endpoint: o.Endpoint,
+			ok:       true,
+			warn: fmt.Sprintf(
+				"model %q routed via user override (%s %s)", e.ID, o.Protocol, o.Endpoint),
+		}
 	}
 	if e.RecommendedAPI != nil {
-		if v := strings.TrimSpace(*e.RecommendedAPI); v != "" {
-			if r, ok := routeFromString(strings.ToLower(v)); ok {
-				return r, "", true, "", ""
+		var v string
+		if err := json.Unmarshal(e.RecommendedAPI, &v); err != nil {
+			return resolveResult{
+				reason: fmt.Sprintf("unsupported recommended_api %s", string(e.RecommendedAPI)),
 			}
-			return "", "", false, "", fmt.Sprintf("unsupported recommended_api %q", v)
 		}
+		if r, ok := routeFromString(v); ok {
+			return resolveResult{route: r, ok: true}
+		}
+		return resolveResult{reason: fmt.Sprintf("unsupported recommended_api %q", v)}
 	}
 	id := strings.ToLower(e.ID)
 	for _, p := range prefixRoutes {
 		if strings.HasPrefix(id, p.prefix) {
-			return p.route, "", true, "", ""
+			return resolveResult{route: p.route, ok: true}
 		}
 	}
-	return "", "", false, "", ""
+	return resolveResult{}
 }
 
 // JoinUpstreamURL joins the configured base-url onto an endpoint path and

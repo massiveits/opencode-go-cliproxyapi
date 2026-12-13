@@ -180,7 +180,7 @@ func TestRecommendedAPIRouting(t *testing.T) {
 	mustRefresh(t, m)
 
 	models := m.Models()
-	// recommend_api routing for families with no prefix entry.
+	// recommended_api routing for families with no prefix entry.
 	if got := findModel(t, models, "beam-contributor").Protocol; got != RouteChatCompletions {
 		t.Errorf("beam-contributor route = %q, want chat-completions from recommended_api", got)
 	}
