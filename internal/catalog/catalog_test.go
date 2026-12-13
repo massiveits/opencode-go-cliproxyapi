@@ -159,7 +159,7 @@ func TestRefreshSuccess(t *testing.T) {
 func TestRecommendedAPIRouting(t *testing.T) {
 	cfg := testCfg()
 	cfg.RouteOverrides = map[string]config.RouteOverride{
-		"muse-ember-1.1-free": {Protocol: "chat-completions", Endpoint: "/v1/chat/completions"},
+		"muse-ember-1.1-free":  {Protocol: "chat-completions", Endpoint: "/v1/chat/completions"},
 		"subq-savant-1.4-free": {Protocol: "messages", Endpoint: "/v1/messages-override"},
 	}
 	body := `{"data":[

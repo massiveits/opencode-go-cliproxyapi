@@ -2,9 +2,11 @@
 // normalizes metadata, assigns routes, and serves the last good snapshot
 // (FR-002, FR-003, FR-004, FR-010).
 //
-// Route resolution priority follows arch spec §5: user route override >
-// built-in compatibility table > unsupported (excluded from the routable set,
-// kept in diagnostics).
+// Route resolution priority follows arch spec §5 as extended for the
+// catalogue's published recommendation: user route override >
+// recommended_api (when the field is present) > built-in compatibility
+// table (family prefixes, only when recommended_api is absent) >
+// unsupported (excluded from the routable set, kept in diagnostics).
 //
 // No scheduling lives here; M3 wires the refresh cadence.
 package catalog
@@ -99,6 +101,7 @@ type HostClient interface {
 // json tags. Modality metadata accepts both spellings.
 type rawModel struct {
 	ID               string       `json:"id"`
+	RecommendedAPI   *string      `json:"recommended_api"`
 	DisplayName      string       `json:"display_name"`
 	ContextLength    int64        `json:"context_length"`
 	MaxOutputTokens  int64        `json:"max_output_tokens"`
@@ -271,12 +274,15 @@ func (m *Manager) swap(entries []rawModel, extraWarns ...string) {
 			continue
 		}
 		seen[e.ID] = true
-		route, endpoint, ok, warn := m.resolve(e)
+		route, endpoint, ok, warn, reason := m.resolve(e)
 		if warn != "" {
 			warns = append(warns, warn)
 		}
 		if !ok {
-			unsup = append(unsup, UnsupportedModel{UpstreamID: e.ID, Reason: "no route determined"})
+			if reason == "" {
+				reason = "no route determined"
+			}
+			unsup = append(unsup, UnsupportedModel{UpstreamID: e.ID, Reason: reason})
 			continue
 		}
 		if !m.protocolEnabled(route) {
@@ -366,23 +372,38 @@ func (m *Manager) protocolEnabled(r Route) bool {
 	return true
 }
 
-// resolve applies route priority strictly: user override, compatibility
-// table (family prefix), none (arch §5).
-func (m *Manager) resolve(e rawModel) (Route, string, bool, string) {
+// resolve applies route priority strictly: user override, then the
+// catalogue's published recommended_api when the field is present, then
+// the compatibility table (family prefixes) only when the field is
+// absent, then none (arch §5). A present but unsupported recommended_api
+// (systemone, embeddings, ...) excludes the model with a diagnostic
+// naming the value; it does not fall through to the prefix table, so a
+// decision or embeddings model sharing a chat family's prefix is not
+// misrouted. The reason return carries that diagnostic (empty when the
+// model routes or when no route was determined at all).
+func (m *Manager) resolve(e rawModel) (Route, string, bool, string, string) {
 	if o, ok := m.cfg.RouteOverrides[e.ID]; ok {
 		// Spec 04 §5: an override MUST be visible in diagnostics. Load
 		// validation (spec 04 §6) guarantees a known protocol, so the
 		// map lookup above is the only decision point here.
 		return Route(o.Protocol), o.Endpoint, true, fmt.Sprintf(
-			"model %q routed via user override (%s %s)", e.ID, o.Protocol, o.Endpoint)
+			"model %q routed via user override (%s %s)", e.ID, o.Protocol, o.Endpoint), ""
+	}
+	if e.RecommendedAPI != nil {
+		if v := strings.TrimSpace(*e.RecommendedAPI); v != "" {
+			if r, ok := routeFromString(strings.ToLower(v)); ok {
+				return r, "", true, "", ""
+			}
+			return "", "", false, "", fmt.Sprintf("unsupported recommended_api %q", v)
+		}
 	}
 	id := strings.ToLower(e.ID)
 	for _, p := range prefixRoutes {
 		if strings.HasPrefix(id, p.prefix) {
-			return p.route, "", true, ""
+			return p.route, "", true, "", ""
 		}
 	}
-	return "", "", false, ""
+	return "", "", false, "", ""
 }
 
 // JoinUpstreamURL joins the configured base-url onto an endpoint path and
