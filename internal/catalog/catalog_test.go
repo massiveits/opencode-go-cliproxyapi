@@ -151,6 +151,96 @@ func TestRefreshSuccess(t *testing.T) {
 	}
 }
 
+// TestRecommendedAPIRouting pins ticket 169: route resolution prefers the
+// catalogue's published recommended_api over the family prefix table, falls
+// back to the prefix table only when the field is absent, excludes models
+// whose present recommended_api is unsupported (naming the value, with no
+// prefix fall-through), and still honours user route overrides above all.
+func TestRecommendedAPIRouting(t *testing.T) {
+	cfg := testCfg()
+	cfg.RouteOverrides = map[string]config.RouteOverride{
+		"muse-ember-1.1-free": {Protocol: "chat-completions", Endpoint: "/v1/chat/completions"},
+		"subq-savant-1.4-free": {Protocol: "messages", Endpoint: "/v1/messages-override"},
+	}
+	body := `{"data":[
+		{"id":"beam-contributor","recommended_api":"chat-completions"},
+		{"id":"minimax-m4","recommended_api":"chat-completions"},
+		{"id":"muse-ember-1.1-free","recommended_api":"responses"},
+		{"id":"subq-savant-1.4-free","recommended_api":"responses"},
+		{"id":"glm-5.2"},
+		{"id":"mystery-model"},
+		{"id":"gpt-6-luna-decision","recommended_api":"systemone"},
+		{"id":"qwen3-embedding-8b","recommended_api":"embeddings"},
+		{"id":"new-family-1","recommended_api":"messages"}
+	]}`
+	fc := &fakeClient{resp: pluginapi.HTTPResponse{StatusCode: 200, Body: []byte(body)}}
+	m := newManager(cfg, fc)
+	mustRefresh(t, m)
+
+	models := m.Models()
+	// recommend_api routing for families with no prefix entry.
+	if got := findModel(t, models, "beam-contributor").Protocol; got != RouteChatCompletions {
+		t.Errorf("beam-contributor route = %q, want chat-completions from recommended_api", got)
+	}
+	if got := findModel(t, models, "new-family-1").Protocol; got != RouteMessages {
+		t.Errorf("new-family-1 route = %q, want messages from recommended_api", got)
+	}
+	// recommended_api beats the minimax family prefix (messages).
+	if got := findModel(t, models, "minimax-m4").Protocol; got != RouteChatCompletions {
+		t.Errorf("minimax-m4 route = %q, want chat-completions recommended_api over prefix", got)
+	}
+	// Absent field falls back to the family prefix table.
+	if got := findModel(t, models, "glm-5.2").Protocol; got != RouteChatCompletions {
+		t.Errorf("glm-5.2 route = %q, want chat-completions from prefix fallback", got)
+	}
+	// User overrides win over recommended_api.
+	ember := findModel(t, models, "muse-ember-1.1-free")
+	if ember.Protocol != RouteChatCompletions || ember.EndpointPath != "/v1/chat/completions" {
+		t.Errorf("override should beat recommended_api for muse-ember-1.1-free: %+v", ember)
+	}
+	subq := findModel(t, models, "subq-savant-1.4-free")
+	if subq.Protocol != RouteMessages || subq.EndpointPath != "/v1/messages-override" {
+		t.Errorf("override should beat recommended_api for subq-savant-1.4-free: %+v", subq)
+	}
+	// Present-but-unsupported recommended_api excludes with a reason naming
+	// the value, and does not fall through to the gpt/qwen prefixes.
+	for _, mo := range models {
+		if mo.UpstreamID == "gpt-6-luna-decision" || mo.UpstreamID == "qwen3-embedding-8b" || mo.UpstreamID == "mystery-model" {
+			t.Errorf("excluded model %q leaked into routable set: %+v", mo.UpstreamID, mo)
+		}
+	}
+	reasons := map[string]string{}
+	for _, u := range m.Unsupported() {
+		reasons[u.UpstreamID] = u.Reason
+	}
+	if got := reasons["gpt-6-luna-decision"]; !strings.Contains(got, "systemone") {
+		t.Errorf("gpt-6-luna-decision reason = %q, want it to name systemone", got)
+	}
+	if got := reasons["qwen3-embedding-8b"]; !strings.Contains(got, "embeddings") {
+		t.Errorf("qwen3-embedding-8b reason = %q, want it to name embeddings", got)
+	}
+	if got := reasons["mystery-model"]; got != "no route determined" {
+		t.Errorf("mystery-model reason = %q, want no route determined", got)
+	}
+}
+
+// TestRecommendedAPIEmberWithoutOverride pins the headline ticket 169 case:
+// muse-ember-1.1-free carries recommended_api responses and no family
+// prefix, so it routes to responses unconfigured.
+func TestRecommendedAPIEmberWithoutOverride(t *testing.T) {
+	body := `{"data":[{"id":"muse-ember-1.1-free","recommended_api":"responses"}]}`
+	fc := &fakeClient{resp: pluginapi.HTTPResponse{StatusCode: 200, Body: []byte(body)}}
+	m := newManager(testCfg(), fc)
+	mustRefresh(t, m)
+	rec := findModel(t, m.Models(), "muse-ember-1.1-free")
+	if rec.Protocol != RouteResponses || rec.EndpointPath != "/v1/responses" || rec.PublicID != "opencode-go/muse-ember-1.1-free" {
+		t.Errorf("ember record = %+v, want responses route with prefixed public id", rec)
+	}
+	if len(m.Unsupported()) != 0 {
+		t.Errorf("unsupported = %+v, want none", m.Unsupported())
+	}
+}
+
 func TestRoutePriorityMatrix(t *testing.T) {
 	cfg := testCfg()
 	cfg.RouteOverrides = map[string]config.RouteOverride{
