@@ -171,6 +171,8 @@ func TestRecommendedAPIRouting(t *testing.T) {
 		{"id":"mystery-model"},
 		{"id":"gpt-6-luna-decision","recommended_api":"systemone"},
 		{"id":"qwen3-embedding-8b","recommended_api":"embeddings"},
+		{"id":"gpt-empty-value","recommended_api":""},
+		{"id":"qwen-wrong-case","recommended_api":"RESPONSES"},
 		{"id":"new-family-1","recommended_api":"messages"}
 	]}`
 	fc := &fakeClient{resp: pluginapi.HTTPResponse{StatusCode: 200, Body: []byte(body)}}
@@ -205,7 +207,8 @@ func TestRecommendedAPIRouting(t *testing.T) {
 	// Present-but-unsupported recommended_api excludes with a reason naming
 	// the value, and does not fall through to the gpt/qwen prefixes.
 	for _, mo := range models {
-		if mo.UpstreamID == "gpt-6-luna-decision" || mo.UpstreamID == "qwen3-embedding-8b" || mo.UpstreamID == "mystery-model" {
+		if mo.UpstreamID == "gpt-6-luna-decision" || mo.UpstreamID == "qwen3-embedding-8b" || mo.UpstreamID == "mystery-model" ||
+			mo.UpstreamID == "gpt-empty-value" || mo.UpstreamID == "qwen-wrong-case" {
 			t.Errorf("excluded model %q leaked into routable set: %+v", mo.UpstreamID, mo)
 		}
 	}
@@ -222,19 +225,41 @@ func TestRecommendedAPIRouting(t *testing.T) {
 	if got := reasons["mystery-model"]; got != "no route determined" {
 		t.Errorf("mystery-model reason = %q, want no route determined", got)
 	}
+	// A present-but-empty or non-literal recommended_api is unsupported, not
+	// absent: it excludes with a reason naming the value and never falls
+	// through to the gpt/qwen prefixes.
+	if got := reasons["gpt-empty-value"]; got != `unsupported recommended_api ""` {
+		t.Errorf("gpt-empty-value reason = %q, want present-empty exclusion", got)
+	}
+	if got := reasons["qwen-wrong-case"]; !strings.Contains(got, "RESPONSES") {
+		t.Errorf("qwen-wrong-case reason = %q, want it to name the non-literal value", got)
+	}
 }
 
-// TestRecommendedAPIEmberWithoutOverride pins the headline ticket 169 case:
-// muse-ember-1.1-free carries recommended_api responses and no family
-// prefix, so it routes to responses unconfigured.
+// TestRecommendedAPIEmberWithoutOverride pins the ticket 169 families with
+// no prefix entry routing from recommended_api alone, unconfigured:
+// muse-ember-1.1-free and subq-savant-1.4-free to responses,
+// beam-contributor to chat-completions.
 func TestRecommendedAPIEmberWithoutOverride(t *testing.T) {
-	body := `{"data":[{"id":"muse-ember-1.1-free","recommended_api":"responses"}]}`
+	body := `{"data":[
+		{"id":"muse-ember-1.1-free","recommended_api":"responses"},
+		{"id":"subq-savant-1.4-free","recommended_api":"responses"},
+		{"id":"beam-contributor","recommended_api":"chat-completions"}
+	]}`
 	fc := &fakeClient{resp: pluginapi.HTTPResponse{StatusCode: 200, Body: []byte(body)}}
 	m := newManager(testCfg(), fc)
 	mustRefresh(t, m)
 	rec := findModel(t, m.Models(), "muse-ember-1.1-free")
 	if rec.Protocol != RouteResponses || rec.EndpointPath != "/v1/responses" || rec.PublicID != "opencode-go/muse-ember-1.1-free" {
 		t.Errorf("ember record = %+v, want responses route with prefixed public id", rec)
+	}
+	subq := findModel(t, m.Models(), "subq-savant-1.4-free")
+	if subq.Protocol != RouteResponses || subq.EndpointPath != "/v1/responses" || subq.PublicID != "opencode-go/subq-savant-1.4-free" {
+		t.Errorf("subq record = %+v, want responses route from recommended_api with prefixed public id", subq)
+	}
+	beam := findModel(t, m.Models(), "beam-contributor")
+	if beam.Protocol != RouteChatCompletions || beam.EndpointPath != "/v1/chat/completions" || beam.PublicID != "opencode-go/beam-contributor" {
+		t.Errorf("beam record = %+v, want chat-completions route from recommended_api with prefixed public id", beam)
 	}
 	if len(m.Unsupported()) != 0 {
 		t.Errorf("unsupported = %+v, want none", m.Unsupported())
