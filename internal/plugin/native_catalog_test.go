@@ -8,7 +8,7 @@ import (
 )
 
 func TestRegisterPublishesNativeNestedMetadata(t *testing.T) {
-	const body = `{"data":[{"id":"glm-5.3","limit":{"context":204800,"output":131072},` +
+	const body = `{"data":[{"id":"glm-5.3","recommended_api":"chat-completions","limit":{"context":204800,"output":131072},` +
 		`"modalities":{"input":["text","image"],"output":["text"]},"capabilities":{"reasoning":true}}]}`
 	m, _ := newTestManager(catalogResponder(true, body))
 	t.Cleanup(func() { _, _ = m.HandleCall("plugin.shutdown", nil) })

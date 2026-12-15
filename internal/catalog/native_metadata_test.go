@@ -13,15 +13,15 @@ import (
 // shape: nested limit/modalities plus metadata the plugin does not act on
 // (capabilities, cost, provider api fields).
 const nativeCatalog = `{"data":[
-{"id":"glm-5.3","name":"GLM-5.3","limit":{"context":204800,"output":131072},
+{"id":"glm-5.3","name":"GLM-5.3","recommended_api":"chat-completions","limit":{"context":204800,"output":131072},
  "modalities":{"input":["text","image"],"output":["text"]},
  "capabilities":{"reasoning":true,"tool_call":true},"cost":{"input":1,"output":3},
  "api":{"url":"https://example.invalid/v1","npm":"@ai-sdk/openai-compatible"}},
-{"id":"kimi-k3","context_length":131072,"max_output_tokens":8192,"input_modes":["text"],"output_modes":["text"]},
-{"id":"qwen3.7-max","limit":{"context":262144,"output":65536},"context_length":1,"max_output_tokens":2,
+{"id":"kimi-k3","recommended_api":"chat-completions","context_length":131072,"max_output_tokens":8192,"input_modes":["text"],"output_modes":["text"]},
+{"id":"qwen3.7-max","recommended_api":"messages","limit":{"context":262144,"output":65536},"context_length":1,"max_output_tokens":2,
  "modalities":{"input":["text"]},"input_modes":["audio"],"output_modalities":["text"]},
-{"id":"deepseek-v4","limit":{"context":-5,"output":1.5},"context_length":64000,"max_output_tokens":4096},
-{"id":"minimax-m3","limit":"oops","modalities":{"input":[1]},"context_length":1000,"input_modalities":["text"]}
+{"id":"deepseek-v4","recommended_api":"chat-completions","limit":{"context":-5,"output":1.5},"context_length":64000,"max_output_tokens":4096},
+{"id":"minimax-m3","recommended_api":"messages","limit":"oops","modalities":{"input":[1]},"context_length":1000,"input_modalities":["text"]}
 ]}`
 
 func nativeManager(t *testing.T, body string) *Manager {

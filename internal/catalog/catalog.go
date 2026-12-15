@@ -3,13 +3,14 @@
 // (FR-002, FR-003, FR-004, FR-010).
 //
 // Route resolution priority follows arch spec §5: user route override >
-// built-in compatibility table > unsupported (excluded from the routable set,
+// recommended_api catalog routing > unsupported (excluded from the routable set,
 // kept in diagnostics).
 //
 // No scheduling lives here; M3 wires the refresh cadence.
 package catalog
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -104,8 +105,9 @@ type rawModel struct {
 	Thinking         *rawThinking `json:"thinking"`
 	// Current OpenCode Go metadata nests limits and modalities. Kept raw so
 	// one malformed object is diagnosed instead of failing the catalog.
-	Limit      json.RawMessage `json:"limit"`
-	Modalities json.RawMessage `json:"modalities"`
+	Limit          json.RawMessage `json:"limit"`
+	Modalities     json.RawMessage `json:"modalities"`
+	RecommendedAPI json.RawMessage `json:"recommended_api"`
 }
 
 // rawThinking tolerantly decodes the optional per-model thinking object;
@@ -118,25 +120,6 @@ type rawThinking struct {
 	ZeroAllowed    *bool    `json:"zero_allowed"`
 	DynamicAllowed *bool    `json:"dynamic_allowed"`
 	Levels         []string `json:"levels"`
-}
-
-// prefixRoutes covers unknown variants of known families;
-// longest prefix wins (list is ordered longest-first).
-var prefixRoutes = []struct {
-	prefix string
-	route  Route
-}{
-	{"muse-spark", RouteResponses},
-	{"deepseek", RouteChatCompletions},
-	{"minimax", RouteMessages},
-	{"longcat", RouteChatCompletions},
-	{"grok", RouteResponses},
-	{"gpt", RouteResponses},
-	{"kimi", RouteChatCompletions},
-	{"qwen", RouteMessages},
-	{"glm", RouteChatCompletions},
-	{"mimo", RouteChatCompletions},
-	{"hy", RouteChatCompletions},
 }
 
 // Manager owns the catalog snapshot. All accessors are safe for
@@ -269,14 +252,15 @@ func (m *Manager) swap(entries []rawModel, extraWarns ...string) {
 			continue
 		}
 		seen[e.ID] = true
-		route, endpoint, ok, warn := m.resolve(e)
-		if warn != "" {
-			warns = append(warns, warn)
+		res := m.resolve(e)
+		if res.warn != "" {
+			warns = append(warns, res.warn)
 		}
-		if !ok {
-			unsup = append(unsup, UnsupportedModel{UpstreamID: e.ID, Reason: "no route determined"})
+		if !res.ok {
+			unsup = append(unsup, UnsupportedModel{UpstreamID: e.ID, Reason: res.reason})
 			continue
 		}
+		route, endpoint := res.route, res.endpoint
 		if !m.protocolEnabled(route) {
 			// Flags apply at snapshot build; a stale snapshot kept per
 			// FR-002 reflects the flags it was built with until the next
@@ -364,23 +348,42 @@ func (m *Manager) protocolEnabled(r Route) bool {
 	return true
 }
 
-// resolve applies route priority strictly: user override, compatibility
-// table (family prefix), none (arch §5).
-func (m *Manager) resolve(e rawModel) (Route, string, bool, string) {
+// resolveResult is the outcome of catalog route resolution.
+type resolveResult struct {
+	route    Route
+	endpoint string
+	ok       bool
+	warn     string
+	reason   string
+}
+
+// resolve applies route priority strictly: user route override >
+// recommended_api catalog routing > unsupported (arch §5).
+func (m *Manager) resolve(e rawModel) resolveResult {
 	if o, ok := m.cfg.RouteOverrides[e.ID]; ok {
 		// Spec 04 §5: an override MUST be visible in diagnostics. Load
 		// validation (spec 04 §6) guarantees a known protocol, so the
 		// map lookup above is the only decision point here.
-		return Route(o.Protocol), o.Endpoint, true, fmt.Sprintf(
-			"model %q routed via user override (%s %s)", e.ID, o.Protocol, o.Endpoint)
+		return resolveResult{route: Route(o.Protocol), endpoint: o.Endpoint, ok: true,
+			warn: fmt.Sprintf("model %q routed via user override (%s %s)", e.ID, o.Protocol, o.Endpoint)}
 	}
-	id := strings.ToLower(e.ID)
-	for _, p := range prefixRoutes {
-		if strings.HasPrefix(id, p.prefix) {
-			return p.route, "", true, ""
-		}
+	if e.RecommendedAPI == nil {
+		return resolveResult{reason: "missing recommended_api"}
 	}
-	return "", "", false, ""
+	if bytes.Equal(bytes.TrimSpace(e.RecommendedAPI), []byte("null")) {
+		return resolveResult{reason: fmt.Sprintf("unsupported recommended_api %q", string(e.RecommendedAPI))}
+	}
+	var v string
+	if err := json.Unmarshal(e.RecommendedAPI, &v); err != nil {
+		return resolveResult{reason: fmt.Sprintf("unsupported recommended_api %q", string(e.RecommendedAPI))}
+	}
+	if route, ok := routeFromString(v); ok {
+		return resolveResult{route: route, ok: true}
+	}
+	if v == "interactions" {
+		return resolveResult{route: RouteChatCompletions, ok: true}
+	}
+	return resolveResult{reason: fmt.Sprintf("unsupported recommended_api %q", v)}
 }
 
 // JoinUpstreamURL joins the configured base-url onto an endpoint path and

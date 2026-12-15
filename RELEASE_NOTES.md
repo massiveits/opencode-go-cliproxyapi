@@ -1,18 +1,14 @@
 ## What's Changed
 
-### Bug Fixes
+### Changes
 
-- Read context/output limits and modalities from the nested `limit` and `modalities` objects in the dynamic OpenCode Go `/models` catalog, so registered models carry them again. Flat fields remain a fallback; malformed or non-positive values are ignored with a diagnostic instead of failing discovery. Routing is unchanged.
-
-- Preserve DeepSeek `reasoning_content` across Responses tool turns on Chat Completions routes: streamed and non-streamed responses return it as a reasoning output item, which is restored to the matching assistant turn on replay. Assistant turns with no recoverable reasoning send an empty `reasoning_content` to DeepSeek models. Foreign reasoning summaries and encrypted reasoning are not replayed as full reasoning.
-
-- Preserve Claude `output_config.effort` when routing Messages requests to Chat Completions and Responses models. The explicit effort now takes precedence over the level derived from a thinking budget; `auto` is still omitted on the Responses wire.
-
-Special thanks to @samaluk in #19, #20, and #21.
+- Route models from the upstream `/models` catalog by `recommended_api` instead of hardcoded model-family prefixes. `chat-completions`, `messages`, and `responses` map directly; `interactions` routes to `/v1/chat/completions`; missing, `null`, or unsupported `recommended_api` values exclude the model from the routable catalog unless a `route-overrides` entry is configured.
+- Remove the built-in `prefixRoutes` compatibility table. `route-overrides` now take priority over `recommended_api` catalog routing and can rescue models with unsupported or missing `recommended_api`.
+- Include the quoted unsupported-model list directly in the catalog refresh warning message so exclusions remain visible in the CPA journal even when structured log fields are dropped.
 
 ## Upgrade Notes
 
 - Replace the old plugin binary with the new release binary.
 - Restart CLIProxyAPI after replacing the plugin.
 
-**Full Changelog**: https://github.com/massiveits/opencode-go-cliproxyapi/compare/v0.2.2...v0.2.3
+**Full Changelog**: https://github.com/massiveits/opencode-go-cliproxyapi/compare/v0.2.3...v0.2.4

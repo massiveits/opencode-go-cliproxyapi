@@ -97,7 +97,7 @@ plugins:
         messages: true           # enables models routed to /v1/messages
         responses: true          # enables models routed to /v1/responses
 
-      # Explicit route overrides per model (takes priority over built-in prefix routing)
+      # Explicit route overrides per model (takes priority over recommended_api catalog routing)
       route-overrides:
         "custom-model":
           protocol: "messages"           # "chat-completions" | "messages" | "responses"
@@ -123,7 +123,7 @@ plugins:
 | `protocols.chat-completions` | `bool` | `true` | Protocol switch for Chat Completions endpoints. |
 | `protocols.messages` | `bool` | `true` | Protocol switch for Messages endpoints. |
 | `protocols.responses` | `bool` | `true` | Protocol switch for Responses endpoints. |
-| `route-overrides` | `map` | `{}` | Map of model ID to `{ protocol: "...", endpoint: "..." }` overriding built-in family routing. Valid protocols: `chat-completions`, `messages`, `responses`. |
+| `route-overrides` | `map` | `{}` | Map of model ID to `{ protocol: "...", endpoint: "..." }` overriding `recommended_api` catalog routing. Valid protocols: `chat-completions`, `messages`, `responses`. |
 | `request-timeout` | `duration` | `5m` | Upstream HTTP request timeout. Must be positive. |
 | `max-response-bytes` | `int64` | `67108864` (64 MiB) | Maximum non-streaming response body size in bytes. |
 | `allow-http` | `bool` | `false` | When `true`, permits `http://` scheme in `base-url` / `catalog-url` for local testing. |

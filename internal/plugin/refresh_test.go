@@ -111,9 +111,11 @@ func TestRefreshUsesFirstConfiguredKey(t *testing.T) {
 	}
 }
 
-// TestRefreshUnsupportedLogQuotesNewlineIDs pins F2: a catalog entry whose
-// upstream ID carries control characters must reach the host.log "models"
-// field quoted (%q), so no raw newline can forge log lines (CWE-117).
+// TestRefreshUnsupportedLogQuotesNewlineIDs pins F2: catalog entries whose
+// upstream IDs or recommended_api tokens carry control characters must reach
+// the host.log message and "models" field quoted (%q), so no raw newline can
+// forge log lines (CWE-117). The journal drops structured fields, so the
+// joined list is embedded in the message itself.
 func TestRefreshUnsupportedLogQuotesNewlineIDs(t *testing.T) {
 	const evilID = "evil\n2027-01-01 ERROR forged host.log line"
 	cfg, err := config.Load([]byte("api-keys:\n  - value: sk-refresh-evil-key\n" +
@@ -121,7 +123,12 @@ func TestRefreshUnsupportedLogQuotesNewlineIDs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load config: %v", err)
 	}
-	rec := &authRecorder{body: []byte(`{"data":[{"id":"evil\n2027-01-01 ERROR forged host.log line"}]}`)}
+	// Evil entry: no recommended_api, so the reason is missing
+	// recommended_api. Multiline entry: recommended_api is a raw multi-line
+	// non-string JSON token (real newline byte via \n in a double-quoted Go
+	// string), so it is excluded with a %q-quoted unsupported reason.
+	rec := &authRecorder{body: []byte("{\"data\":[{\"id\":\"evil\\n2027-01-01 ERROR forged host.log line\"}," +
+		"{\"id\":\"multiline-type\",\"recommended_api\":{\"a\":\n1}}]}")}
 	bridge := NewHostBridge(rec.call)
 	mgr := catalog.New(cfg, bridge)
 	if err := refreshOnce(context.Background(), mgr, bridge, time.Second, cfg); err != nil {
@@ -139,8 +146,24 @@ func TestRefreshUnsupportedLogQuotesNewlineIDs(t *testing.T) {
 	if err := json.Unmarshal(logCalls[0], &req); err != nil {
 		t.Fatalf("decode host.log payload: %v", err)
 	}
-	if req.Message != "unsupported models excluded from routable catalog" {
+	if req.Level != "warn" {
+		t.Fatalf("log level = %q, want %q", req.Level, "warn")
+	}
+	const prefix = "unsupported models excluded from routable catalog: "
+	if !strings.HasPrefix(req.Message, prefix) {
 		t.Fatalf("unexpected log message: %q", req.Message)
+	}
+	if want := fmt.Sprintf("%q: ", evilID); !strings.Contains(req.Message, want) {
+		t.Fatalf("message must quote the upstream ID; got %q, want substring %q", req.Message, want)
+	}
+	if !strings.Contains(req.Message, "missing recommended_api") {
+		t.Fatalf("message must carry the missing-recommended_api reason: %q", req.Message)
+	}
+	if !strings.Contains(req.Message, `"multiline-type"`) || !strings.Contains(req.Message, "unsupported recommended_api") {
+		t.Fatalf("message must carry the quoted multiline-type exclusion: %q", req.Message)
+	}
+	if strings.ContainsRune(req.Message, '\n') {
+		t.Fatalf("log message contains raw newline (log injection): %q", req.Message)
 	}
 	modelsField, _ := req.Fields["models"].(string)
 	if strings.ContainsRune(modelsField, '\n') {
@@ -148,5 +171,8 @@ func TestRefreshUnsupportedLogQuotesNewlineIDs(t *testing.T) {
 	}
 	if want := fmt.Sprintf("%q: ", evilID); !strings.Contains(modelsField, want) {
 		t.Fatalf("models field must quote the upstream ID; got %q, want prefix %q", modelsField, want)
+	}
+	if strings.TrimPrefix(req.Message, prefix) != modelsField {
+		t.Fatalf("message suffix %q != models field %q", strings.TrimPrefix(req.Message, prefix), modelsField)
 	}
 }

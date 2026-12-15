@@ -27,7 +27,7 @@ const ProviderID = "opencode-go"
 // pluginName / pluginVersion are reported in registration metadata.
 const (
 	pluginName    = "opencode-go-cliproxyapi"
-	pluginVersion = "0.2.3"
+	pluginVersion = "0.2.4"
 )
 
 // githubRepoURL satisfies the host's validPlugin gate (host.go
@@ -542,11 +542,12 @@ func refreshOnce(parent context.Context, mgr *catalog.Manager, bridge *HostBridg
 		for i, u := range uns {
 			parts[i] = fmt.Sprintf("%q: %s", u.UpstreamID, u.Reason)
 		}
-		fields := map[string]any{"models": strings.Join(parts, ", ")}
+		joined := strings.Join(parts, ", ")
+		fields := map[string]any{"models": joined}
 		if len(warnings) > 0 {
 			fields["warnings"] = strings.Join(warnings, "; ")
 		}
-		_ = bridge.Log("warn", "unsupported models excluded from routable catalog", fields)
+		_ = bridge.Log("warn", "unsupported models excluded from routable catalog: "+joined, fields)
 	} else if len(warnings) > 0 {
 		_ = bridge.Log("warn", "catalog normalization warnings",
 			map[string]any{"warnings": strings.Join(warnings, "; ")})

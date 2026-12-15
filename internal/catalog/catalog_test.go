@@ -109,8 +109,8 @@ func TestRefreshRequestShape(t *testing.T) {
 func TestRefreshSuccess(t *testing.T) {
 	body := `{"data":[
 		{"id":"gpt-5.6-luna"},
-		{"id":"glm-5.2"},
-		{"id":"minimax-m3"}
+		{"id":"glm-5.2","recommended_api":"chat-completions"},
+		{"id":"minimax-m3","recommended_api":"messages"}
 	]}`
 	cfg := testCfg()
 	cfg.RouteOverrides = map[string]config.RouteOverride{
@@ -155,12 +155,12 @@ func TestRoutePriorityMatrix(t *testing.T) {
 		"grok-4.5":      {Protocol: "chat-completions", Endpoint: "/v1/chat/completions"},
 	}
 	body := `{"data":[
-		{"id":"glm-5.2"},
-		{"id":"totally-new-x"},
+		{"id":"glm-5.2","recommended_api":"chat-completions"},
+		{"id":"totally-new-x","recommended_api":"chat-completions"},
 		{"id":"mystery-model"},
-		{"id":"glm-5.1"},
-		{"id":"qwen3.8-max"},
-		{"id":"grok-4.5"}
+		{"id":"glm-5.1","recommended_api":"chat-completions"},
+		{"id":"qwen3.8-max","recommended_api":"messages"},
+		{"id":"grok-4.5","recommended_api":"responses"}
 	]}`
 	fc := &fakeClient{resp: pluginapi.HTTPResponse{StatusCode: 200, Body: []byte(body)}}
 	m := newManager(cfg, fc)
@@ -168,23 +168,23 @@ func TestRoutePriorityMatrix(t *testing.T) {
 
 	models := m.Models()
 	if got := findModel(t, models, "glm-5.2").Protocol; got != RouteChatCompletions {
-		t.Errorf("compat route wrong: got %q", got)
+		t.Errorf("recommended_api route wrong: got %q", got)
 	}
 	ovr := findModel(t, models, "totally-new-x")
 	if ovr.Protocol != RouteMessages || ovr.EndpointPath != "/v1/messages-override" {
 		t.Errorf("override not applied: %+v", ovr)
 	}
 	if got := findModel(t, models, "glm-5.1").Protocol; got != RouteChatCompletions {
-		t.Errorf("compat route wrong: got %q", got)
+		t.Errorf("recommended_api route wrong: got %q", got)
 	}
 	if got := findModel(t, models, "qwen3.8-max").Protocol; got != RouteMessages {
-		t.Errorf("compat route wrong: got %q", got)
+		t.Errorf("recommended_api route wrong: got %q", got)
 	}
 	if got := findModel(t, models, "grok-4.5").Protocol; got != RouteChatCompletions {
-		t.Errorf("override should beat compat: got %q", got)
+		t.Errorf("override should beat recommended_api: got %q", got)
 	}
 	unsup := m.Unsupported()
-	if len(unsup) != 1 || unsup[0].UpstreamID != "mystery-model" || unsup[0].Reason != "no route determined" {
+	if len(unsup) != 1 || unsup[0].UpstreamID != "mystery-model" || unsup[0].Reason != "missing recommended_api" {
 		t.Errorf("unsupported wrong: %+v", unsup)
 	}
 	for _, mo := range models {
@@ -194,112 +194,216 @@ func TestRoutePriorityMatrix(t *testing.T) {
 	}
 }
 
-// TestCompatExactIDs pins every documented exact ID from the Aug 2026
-// OpenCode Go docs to its required route.
-func TestCompatExactIDs(t *testing.T) {
-	cases := map[string]Route{
-		// Responses.
-		"grok-4.5":                   RouteResponses,
-		"gpt-5.6-luna":               RouteResponses,
-		"muse-spark-1.2-contributor": RouteResponses,
-		// Chat Completions.
-		"glm-5.3":           RouteChatCompletions,
-		"glm-5.2":           RouteChatCompletions,
-		"glm-5.1":           RouteChatCompletions,
-		"kimi-k3":           RouteChatCompletions,
-		"kimi-k2.7-code":    RouteChatCompletions,
-		"kimi-k2.6":         RouteChatCompletions,
-		"deepseek-v4-pro":   RouteChatCompletions,
-		"deepseek-v4-flash": RouteChatCompletions,
-		"mimo-v2.5":         RouteChatCompletions,
-		"mimo-v2.5-pro":     RouteChatCompletions,
-		"hy3":               RouteChatCompletions,
-		"hy4-preview":       RouteChatCompletions,
-		"longcat-2.0":       RouteChatCompletions,
-		// Messages.
-		"minimax-m3":   RouteMessages,
-		"minimax-m2.7": RouteMessages,
-		"minimax-m2.5": RouteMessages,
-		"qwen3.8-max":  RouteMessages,
-		"qwen3.7-max":  RouteMessages,
-		"qwen3.7-plus": RouteMessages,
-		"qwen3.6-plus": RouteMessages,
-	}
-	var sb strings.Builder
-	sb.WriteString(`{"data":[`)
-	i := 0
-	for id := range cases {
-		if i > 0 {
-			sb.WriteString(",")
+func TestRecommendedAPIRouting(t *testing.T) {
+	t.Run("direct routing", func(t *testing.T) {
+		cases := map[string]Route{
+			"glm-5.2":              RouteChatCompletions,
+			"kimi-k3":              RouteChatCompletions,
+			"deepseek-v4":          RouteChatCompletions,
+			"minimax-m4":           RouteChatCompletions,
+			"minimax-m3.1-flash":   RouteChatCompletions,
+			"qwen3.8-max":          RouteMessages,
+			"claude-haiku-5-5":     RouteMessages,
+			"gpt-5.6-luna":         RouteResponses,
+			"muse-ember-1.1-free":  RouteResponses,
+			"beam-contributor":     RouteResponses,
+			"subq-savant-1.4-free": RouteResponses,
 		}
-		fmt.Fprintf(&sb, `{"id":%q}`, id)
-		i++
-	}
-	sb.WriteString(`]}`)
-	fc := &fakeClient{resp: pluginapi.HTTPResponse{StatusCode: 200, Body: []byte(sb.String())}}
-	m := newManager(testCfg(), fc)
-	mustRefresh(t, m)
-	for _, mo := range m.Models() {
-		if want := cases[mo.UpstreamID]; mo.Protocol != want {
-			t.Errorf("%s: Protocol = %q, want %q", mo.UpstreamID, mo.Protocol, want)
+		apis := map[Route]string{
+			RouteChatCompletions: "chat-completions",
+			RouteMessages:        "messages",
+			RouteResponses:       "responses",
 		}
-		if mo.EndpointPath != mo.Protocol.EndpointPath() {
-			t.Errorf("%s: EndpointPath = %q", mo.UpstreamID, mo.EndpointPath)
+		var sb strings.Builder
+		sb.WriteString(`{"data":[`)
+		i := 0
+		for id, route := range cases {
+			if i > 0 {
+				sb.WriteString(",")
+			}
+			fmt.Fprintf(&sb, `{"id":%q,"recommended_api":%q}`, id, apis[route])
+			i++
 		}
-	}
-	if len(m.Models()) != len(cases) {
-		t.Errorf("got %d models, want %d", len(m.Models()), len(cases))
-	}
-}
+		sb.WriteString(`]}`)
+		fc := &fakeClient{resp: pluginapi.HTTPResponse{StatusCode: 200, Body: []byte(sb.String())}}
+		m := newManager(testCfg(), fc)
+		mustRefresh(t, m)
+		if got := len(m.Models()); got != len(cases) {
+			t.Fatalf("got %d routable, want %d (unsupported %+v)", got, len(cases), m.Unsupported())
+		}
+		for _, mo := range m.Models() {
+			if want := cases[mo.UpstreamID]; mo.Protocol != want {
+				t.Errorf("%s: Protocol = %q, want %q", mo.UpstreamID, mo.Protocol, want)
+			}
+			if mo.EndpointPath != mo.Protocol.EndpointPath() {
+				t.Errorf("%s: EndpointPath = %q, want default %q", mo.UpstreamID, mo.EndpointPath, mo.Protocol.EndpointPath())
+			}
+			if mo.EndpointPath == "" {
+				t.Errorf("%s: default EndpointPath must not be empty", mo.UpstreamID)
+			}
+		}
+	})
 
-func TestCompatPrefixFallback(t *testing.T) {
-	cases := map[string]Route{
-		"glm-9.9":        RouteChatCompletions,
-		"qwen99-max":     RouteMessages,
-		"gpt-9":          RouteResponses,
-		"muse-spark-9":   RouteResponses,
-		"kimi-k99":       RouteChatCompletions,
-		"deepseek-v99":   RouteChatCompletions,
-		"minimax-m99":    RouteMessages,
-		"mimo-x":         RouteChatCompletions,
-		"hy3-extreme":    RouteChatCompletions,
-		"hy4-turbo":      RouteChatCompletions,
-		"longcat-max":    RouteChatCompletions,
-		"GLM-5.2":        RouteChatCompletions,
-		"DeepSeek-V4-X":  RouteChatCompletions,
-		"HY3":            RouteChatCompletions,
-		"HY4":            RouteChatCompletions,
-		"GPT-5.6-LUNA-X": RouteResponses,
-		"QWEN4-MAX":      RouteMessages,
-	}
-	var sb strings.Builder
-	sb.WriteString(`{"data":[`)
-	i := 0
-	for id := range cases {
-		if i > 0 {
-			sb.WriteString(",")
+	t.Run("interactions maps to chat-completions", func(t *testing.T) {
+		fc := &fakeClient{resp: pluginapi.HTTPResponse{StatusCode: 200,
+			Body: []byte(`{"data":[{"id":"gemini-4-argon","recommended_api":"interactions"}]}`)}}
+		m := newManager(testCfg(), fc)
+		mustRefresh(t, m)
+		rec := findModel(t, m.Models(), "gemini-4-argon")
+		if rec.Protocol != RouteChatCompletions || rec.EndpointPath != "/v1/chat/completions" {
+			t.Errorf("interactions route wrong: %+v", rec)
 		}
-		fmt.Fprintf(&sb, `{"id":%q}`, id)
-		i++
-	}
-	sb.WriteString(`]}`)
-	fc := &fakeClient{resp: pluginapi.HTTPResponse{StatusCode: 200, Body: []byte(sb.String())}}
-	m := newManager(testCfg(), fc)
-	mustRefresh(t, m)
-	if got := len(m.Models()); got != len(cases) {
-		t.Fatalf("got %d routable, want %d", got, len(cases))
-	}
-	for _, mo := range m.Models() {
-		if want := cases[mo.UpstreamID]; mo.Protocol != want {
-			t.Errorf("%s: Protocol = %q, want %q", mo.UpstreamID, mo.Protocol, want)
+	})
+
+	t.Run("interactions respects chat-completions kill-switch", func(t *testing.T) {
+		cfg := testCfg()
+		cfg.Protocols.ChatCompletions = false
+		fc := &fakeClient{resp: pluginapi.HTTPResponse{StatusCode: 200, Body: []byte(`{"data":[
+			{"id":"gemini-4-argon","recommended_api":"interactions"},
+			{"id":"qwen3.8-max","recommended_api":"messages"}
+		]}`)}}
+		m := newManager(cfg, fc)
+		mustRefresh(t, m)
+		findModel(t, m.Models(), "qwen3.8-max") // unaffected route keeps serving
+		for _, mo := range m.Models() {
+			if mo.UpstreamID == "gemini-4-argon" {
+				t.Fatalf("interactions model still routable with chat-completions disabled: %+v", mo)
+			}
 		}
-	}
+		var found bool
+		for _, u := range m.Unsupported() {
+			if u.UpstreamID == "gemini-4-argon" && u.Reason == "protocol chat-completions disabled by config" {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("unsupported = %+v, want gemini-4-argon demotion diagnostic", m.Unsupported())
+		}
+	})
+
+	t.Run("override beats recommended_api", func(t *testing.T) {
+		cfg := testCfg()
+		cfg.RouteOverrides = map[string]config.RouteOverride{
+			"glm-5.2": {Protocol: "responses", Endpoint: "/v1/custom"},
+		}
+		fc := &fakeClient{resp: pluginapi.HTTPResponse{StatusCode: 200, Body: []byte(`{"data":[
+			{"id":"glm-5.2","recommended_api":"chat-completions"}
+		]}`)}}
+		m := newManager(cfg, fc)
+		mustRefresh(t, m)
+		rec := findModel(t, m.Models(), "glm-5.2")
+		if rec.Protocol != RouteResponses || rec.EndpointPath != "/v1/custom" {
+			t.Errorf("override not applied over recommended_api: %+v", rec)
+		}
+		found := false
+		for _, w := range m.Warnings() {
+			if strings.Contains(w, `model "glm-5.2" routed via user override`) {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("override warning missing: %v", m.Warnings())
+		}
+	})
+
+	t.Run("override rescues unsupported model", func(t *testing.T) {
+		cfg := testCfg()
+		cfg.RouteOverrides = map[string]config.RouteOverride{
+			"weird-sys": {Protocol: "messages", Endpoint: "/v1/messages"},
+		}
+		fc := &fakeClient{resp: pluginapi.HTTPResponse{StatusCode: 200, Body: []byte(`{"data":[
+			{"id":"weird-sys","recommended_api":"systemone"}
+		]}`)}}
+		m := newManager(cfg, fc)
+		mustRefresh(t, m)
+		rec := findModel(t, m.Models(), "weird-sys")
+		if rec.Protocol != RouteMessages {
+			t.Errorf("override did not rescue unsupported model: %+v", rec)
+		}
+	})
+
+	t.Run("override rescues absent recommended_api", func(t *testing.T) {
+		cfg := testCfg()
+		cfg.RouteOverrides = map[string]config.RouteOverride{
+			"no-api-model": {Protocol: "responses", Endpoint: "/v1/responses"},
+		}
+		fc := &fakeClient{resp: pluginapi.HTTPResponse{StatusCode: 200, Body: []byte(`{"data":[
+			{"id":"no-api-model"}
+		]}`)}}
+		m := newManager(cfg, fc)
+		mustRefresh(t, m)
+		findModel(t, m.Models(), "no-api-model")
+		if len(m.Unsupported()) != 0 {
+			t.Errorf("overridden model must not be unsupported: %+v", m.Unsupported())
+		}
+	})
+
+	t.Run("exclusions", func(t *testing.T) {
+		entries := []struct {
+			id   string
+			raw  string
+			want string
+		}{
+			{"absent-model", "", `missing recommended_api`},
+			{"null-model", "null", `unsupported recommended_api "null"`},
+			{"empty-model", `""`, `unsupported recommended_api ""`},
+			{"sys-model", `"systemone"`, `unsupported recommended_api "systemone"`},
+			{"emb-model", `"embeddings"`, `unsupported recommended_api "embeddings"`},
+			{"case-model", `"RESPONSES"`, `unsupported recommended_api "RESPONSES"`},
+			{"pad-model", `" messages "`, `unsupported recommended_api " messages "`},
+			{"num-model", "123", `unsupported recommended_api "123"`},
+			{"obj-model", `{"a":1}`, `unsupported recommended_api "{\"a\":1}"`},
+		}
+		var sb strings.Builder
+		sb.WriteString(`{"data":[`)
+		for i, e := range entries {
+			if i > 0 {
+				sb.WriteString(",")
+			}
+			if e.raw == "" {
+				fmt.Fprintf(&sb, `{"id":%q}`, e.id)
+			} else {
+				fmt.Fprintf(&sb, `{"id":%q,"recommended_api":%s}`, e.id, e.raw)
+			}
+		}
+		// Non-string token containing a raw newline inside the JSON
+		// whitespace: %q must escape it, never leak a literal newline.
+		sb.WriteString(",")
+		sb.WriteString("{\"id\":\"ws-model\",\"recommended_api\":[\n1]}")
+		sb.WriteString(`]}`)
+		fc := &fakeClient{resp: pluginapi.HTTPResponse{StatusCode: 200, Body: []byte(sb.String())}}
+		m := newManager(testCfg(), fc)
+		mustRefresh(t, m)
+		if got := len(m.Models()); got != 0 {
+			t.Fatalf("excluded models leaked into routable set: %+v", m.Models())
+		}
+		unsup := m.Unsupported()
+		if len(unsup) != len(entries)+1 {
+			t.Fatalf("unsupported = %+v, want %d entries", unsup, len(entries)+1)
+		}
+		byID := map[string]string{}
+		for _, u := range unsup {
+			byID[u.UpstreamID] = u.Reason
+		}
+		for _, e := range entries {
+			if byID[e.id] != e.want {
+				t.Errorf("%s: Reason = %q, want %q", e.id, byID[e.id], e.want)
+			}
+		}
+		wsReason := byID["ws-model"]
+		if !strings.HasPrefix(wsReason, "unsupported recommended_api ") {
+			t.Errorf("ws-model: Reason = %q, want unsupported prefix", wsReason)
+		}
+		if strings.Contains(wsReason, "\n") {
+			t.Errorf("ws-model: Reason contains raw newline, must be %%q-escaped: %q", wsReason)
+		}
+	})
 }
 
 func TestDedupFirstWins(t *testing.T) {
 	body := `{"data":[
-		{"id":"glm-5.2"},
-		{"id":"glm-5.2"}
+		{"id":"glm-5.2","recommended_api":"chat-completions"},
+		{"id":"glm-5.2","recommended_api":"chat-completions"}
 	]}`
 	fc := &fakeClient{resp: pluginapi.HTTPResponse{StatusCode: 200, Body: []byte(body)}}
 	m := newManager(testCfg(), fc)
@@ -316,7 +420,7 @@ func TestDedupFirstWins(t *testing.T) {
 }
 
 func TestMissingIDSkippedAndDiagnosed(t *testing.T) {
-	body := `{"data":[{}, {"id":"glm-5.2"}]}`
+	body := `{"data":[{}, {"id":"glm-5.2","recommended_api":"chat-completions"}]}`
 	fc := &fakeClient{resp: pluginapi.HTTPResponse{StatusCode: 200, Body: []byte(body)}}
 	m := newManager(testCfg(), fc)
 	mustRefresh(t, m)
@@ -353,7 +457,7 @@ func TestRefreshErrorsKeepStaleSnapshot(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			cfg := testCfg()
 			cfg.MaxResponseBytes = c.maxBytes
-			fc := &fakeClient{resp: pluginapi.HTTPResponse{StatusCode: 200, Body: []byte(`{"data":[{"id":"gpt-5.6-luna"}]}`)}}
+			fc := &fakeClient{resp: pluginapi.HTTPResponse{StatusCode: 200, Body: []byte(`{"data":[{"id":"gpt-5.6-luna","recommended_api":"responses"}]}`)}}
 			m := newManager(cfg, fc)
 			seedGoodSnapshot(t, m)
 
@@ -386,7 +490,7 @@ func TestRefreshErrorsKeepStaleSnapshot(t *testing.T) {
 // still rejected.
 func TestFetchBudgetFloor(t *testing.T) {
 	// Valid ~2KB catalog body, larger than the undersized 1024-byte knob.
-	body := `{"data":[` + strings.Repeat(`{"id":"glm-5.2"},`, 2048) + `{"id":"glm-5.1"}]}`
+	body := `{"data":[` + strings.Repeat(`{"id":"glm-5.2","recommended_api":"chat-completions"},`, 2048) + `{"id":"glm-5.1","recommended_api":"chat-completions"}]}`
 	if int64(len(body)) <= 1024 {
 		t.Fatalf("precondition: catalog body %d bytes should exceed the knob", len(body))
 	}
@@ -425,7 +529,7 @@ func TestRefreshNilClientClassifiedError(t *testing.T) {
 func TestRefreshErrorClearsWhenNoStale(t *testing.T) {
 	cfg := testCfg()
 	cfg.Catalog.StaleWhileUnavailable = false
-	fc := &fakeClient{resp: pluginapi.HTTPResponse{StatusCode: 200, Body: []byte(`{"data":[{"id":"gpt-5.6-luna"}]}`)}}
+	fc := &fakeClient{resp: pluginapi.HTTPResponse{StatusCode: 200, Body: []byte(`{"data":[{"id":"gpt-5.6-luna","recommended_api":"responses"}]}`)}}
 	m := newManager(cfg, fc)
 	seedGoodSnapshot(t, m)
 
@@ -446,7 +550,7 @@ func TestRefreshErrorClearsWhenNoStale(t *testing.T) {
 
 	// Next success restores the routable set.
 	fc.err = nil
-	fc.resp = pluginapi.HTTPResponse{StatusCode: 200, Body: []byte(`{"data":[{"id":"glm-5.2"}]}`)}
+	fc.resp = pluginapi.HTTPResponse{StatusCode: 200, Body: []byte(`{"data":[{"id":"glm-5.2","recommended_api":"chat-completions"}]}`)}
 	mustRefresh(t, m)
 	if got := m.Models(); len(got) != 1 || got[0].UpstreamID != "glm-5.2" {
 		t.Errorf("recovery failed: %+v", got)
@@ -456,7 +560,7 @@ func TestRefreshErrorClearsWhenNoStale(t *testing.T) {
 func TestPublicIDWithoutPrefix(t *testing.T) {
 	cfg := testCfg()
 	cfg.ModelPrefix.Enabled = false
-	fc := &fakeClient{resp: pluginapi.HTTPResponse{StatusCode: 200, Body: []byte(`{"data":[{"id":"glm-5.2"}]}`)}}
+	fc := &fakeClient{resp: pluginapi.HTTPResponse{StatusCode: 200, Body: []byte(`{"data":[{"id":"glm-5.2","recommended_api":"chat-completions"}]}`)}}
 	m := newManager(cfg, fc)
 	mustRefresh(t, m)
 	if got := m.Models()[0].PublicID; got != "glm-5.2" {
@@ -467,7 +571,7 @@ func TestPublicIDWithoutPrefix(t *testing.T) {
 // TestLookupByPrefixedBareAndMiss pins O(1) ID resolution over the swap
 // index: public (prefixed) and bare upstream IDs resolve; misses do not.
 func TestLookupByPrefixedBareAndMiss(t *testing.T) {
-	body := `{"data":[{"id":"glm-5.2"},{"id":"gpt-5.6-luna"}]}`
+	body := `{"data":[{"id":"glm-5.2","recommended_api":"chat-completions"},{"id":"gpt-5.6-luna","recommended_api":"responses"}]}`
 	fc := &fakeClient{resp: pluginapi.HTTPResponse{StatusCode: 200, Body: []byte(body)}}
 	m := newManager(testCfg(), fc)
 	mustRefresh(t, m)
@@ -504,7 +608,7 @@ func TestLookupByPrefixedBareAndMiss(t *testing.T) {
 // seeded PublicIDs are bare where prev's were prefixed — and subsequent
 // refreshes use m's catalog-url while prev stays untouched.
 func TestSeedFromServesOldRecordsWithNewCfg(t *testing.T) {
-	body := `{"data":[{"id":"glm-5.2"},{"id":"glm-5.2"},{"id":"mystery-model"}]}`
+	body := `{"data":[{"id":"glm-5.2","recommended_api":"chat-completions"},{"id":"glm-5.2","recommended_api":"chat-completions"},{"id":"mystery-model"}]}`
 	prev := newManager(testCfg(), &fakeClient{resp: pluginapi.HTTPResponse{
 		StatusCode: 200,
 		Body:       []byte(body),
@@ -537,7 +641,7 @@ func TestSeedFromServesOldRecordsWithNewCfg(t *testing.T) {
 
 	// The next refresh uses m's own cfg: its catalog-url and prefix-off
 	// PublicIDs; prev keeps serving its own snapshot untouched.
-	fc.resp = pluginapi.HTTPResponse{StatusCode: 200, Body: []byte(`{"data":[{"id":"kimi-k3"}]}`)}
+	fc.resp = pluginapi.HTTPResponse{StatusCode: 200, Body: []byte(`{"data":[{"id":"kimi-k3","recommended_api":"chat-completions"}]}`)}
 	mustRefresh(t, m)
 	if fc.gotReq.URL != "https://mirror.test/api/models" {
 		t.Errorf("refresh URL = %q, want the seeded manager's own catalog-url", fc.gotReq.URL)
@@ -552,9 +656,9 @@ func TestSeedFromServesOldRecordsWithNewCfg(t *testing.T) {
 
 func TestRouteCountsViaModels(t *testing.T) {
 	body := `{"data":[
-		{"id":"glm-5.2"},{"id":"glm-5.1"},
-		{"id":"minimax-m3"},{"id":"qwen3.8-max"},{"id":"qwen3.7-plus"},
-		{"id":"gpt-5.6-luna"}
+		{"id":"glm-5.2","recommended_api":"chat-completions"},{"id":"glm-5.1","recommended_api":"chat-completions"},
+		{"id":"minimax-m3","recommended_api":"messages"},{"id":"qwen3.8-max","recommended_api":"messages"},{"id":"qwen3.7-plus","recommended_api":"messages"},
+		{"id":"gpt-5.6-luna","recommended_api":"responses"}
 	]}`
 	fc := &fakeClient{resp: pluginapi.HTTPResponse{StatusCode: 200, Body: []byte(body)}}
 	m := newManager(testCfg(), fc)
@@ -571,7 +675,7 @@ func TestRouteCountsViaModels(t *testing.T) {
 func TestModelsReturnCopies(t *testing.T) {
 	fc := &fakeClient{resp: pluginapi.HTTPResponse{
 		StatusCode: 200,
-		Body:       []byte(`{"data":[{"id":"gpt-5.6-luna"}]}`),
+		Body:       []byte(`{"data":[{"id":"gpt-5.6-luna","recommended_api":"responses"}]}`),
 	}}
 	m := newManager(testCfg(), fc)
 	mustRefresh(t, m)
@@ -614,7 +718,7 @@ func TestConcurrentRefreshAndReads(t *testing.T) {
 					fc.set(pluginapi.HTTPResponse{StatusCode: 500}, nil)
 				} else {
 					fc.set(pluginapi.HTTPResponse{StatusCode: 200,
-						Body: []byte(fmt.Sprintf(`{"data":[{"id":"glm-%d"}]}`, r))}, nil)
+						Body: []byte(fmt.Sprintf(`{"data":[{"id":"glm-%d","recommended_api":"chat-completions"}]}`, r))}, nil)
 				}
 				_ = m.Refresh(context.Background(), testKey)
 			}
@@ -643,9 +747,9 @@ func TestConcurrentRefreshAndReads(t *testing.T) {
 
 func TestProtocolFlagsExcludeRoutes(t *testing.T) {
 	catalogBody := `{"data":[
-		{"id":"glm-5.2"},
-		{"id":"qwen3.7-max"},
-		{"id":"gpt-5.6-luna"}
+		{"id":"glm-5.2","recommended_api":"chat-completions"},
+		{"id":"qwen3.7-max","recommended_api":"messages"},
+		{"id":"gpt-5.6-luna","recommended_api":"responses"}
 	]}`
 	routes := []struct {
 		protocol  string
@@ -697,7 +801,7 @@ func TestProtocolFlagsExcludeRoutes(t *testing.T) {
 
 func TestProtocolFlagsAllOnKeepsEverything(t *testing.T) {
 	fc := &fakeClient{resp: pluginapi.HTTPResponse{StatusCode: 200, Body: []byte(`{"data":[
-		{"id":"glm-5.2"},{"id":"qwen3.7-max"},{"id":"gpt-5.6-luna"}
+		{"id":"glm-5.2","recommended_api":"chat-completions"},{"id":"qwen3.7-max","recommended_api":"messages"},{"id":"gpt-5.6-luna","recommended_api":"responses"}
 	]}`)}}
 	m := newManager(testCfg(), fc)
 	mustRefresh(t, m)
@@ -878,7 +982,7 @@ func TestFailClearsLookupIndex(t *testing.T) {
 	cfg.Catalog.StaleWhileUnavailable = false
 	fc := &fakeClient{resp: pluginapi.HTTPResponse{
 		StatusCode: 200,
-		Body:       []byte(`{"data":[{"id":"glm-5.2"}]}`),
+		Body:       []byte(`{"data":[{"id":"glm-5.2","recommended_api":"chat-completions"}]}`),
 	}}
 	m := newManager(cfg, fc)
 	mustRefresh(t, m)
@@ -906,7 +1010,7 @@ func TestFailClearsLookupIndex(t *testing.T) {
 // old host into userinfo and the endpoint escapes to an attacker authority.
 func TestSeedFromRevalidatesEndpointsAgainstNewBase(t *testing.T) {
 	body := `{"data":[
-		{"id":"glm-5.2"},
+		{"id":"glm-5.2","recommended_api":"chat-completions"},
 		{"id":"totally-new-x"}
 	]}`
 	oldCfg := testCfg()
@@ -961,7 +1065,7 @@ func TestSeedFromRevalidatesEndpointsAgainstNewBase(t *testing.T) {
 // snapshot until a refresh succeeds — the kill-switch is inert exactly when
 // it needs to bite.
 func TestSeedFromAppliesProtocolKillSwitch(t *testing.T) {
-	body := `{"data":[{"id":"minimax-m3"},{"id":"glm-5.2"}]}`
+	body := `{"data":[{"id":"minimax-m3","recommended_api":"messages"},{"id":"glm-5.2","recommended_api":"chat-completions"}]}`
 	prev := newManager(testCfg(), &fakeClient{resp: pluginapi.HTTPResponse{
 		StatusCode: 200,
 		Body:       []byte(body),
@@ -1001,7 +1105,7 @@ func TestSeedFromAppliesProtocolKillSwitch(t *testing.T) {
 func TestSeedFromRecomputesPublicIDsUnderNewPrefix(t *testing.T) {
 	prev := newManager(testCfg(), &fakeClient{resp: pluginapi.HTTPResponse{
 		StatusCode: 200,
-		Body:       []byte(`{"data":[{"id":"glm-5.2"}]}`),
+		Body:       []byte(`{"data":[{"id":"glm-5.2","recommended_api":"chat-completions"}]}`),
 	}})
 	mustRefresh(t, prev)
 	if got := findModel(t, prev.Models(), "glm-5.2").PublicID; got != "opencode-go/glm-5.2" {
@@ -1079,7 +1183,7 @@ func TestSwapPublicUpstreamCrossKeyCollision(t *testing.T) {
 func TestRefreshDataKeyAbsentVsEmpty(t *testing.T) {
 	fc := &fakeClient{resp: pluginapi.HTTPResponse{
 		StatusCode: 200,
-		Body:       []byte(`{"data":[{"id":"glm-5.2"}]}`),
+		Body:       []byte(`{"data":[{"id":"glm-5.2","recommended_api":"chat-completions"}]}`),
 	}}
 	m := newManager(testCfg(), fc)
 	mustRefresh(t, m)
@@ -1113,5 +1217,66 @@ func TestRefreshDataKeyAbsentVsEmpty(t *testing.T) {
 	}
 	if got := m.Warnings(); len(got) != 0 {
 		t.Fatalf("intended clear must stay silent, got %v", got)
+	}
+}
+
+func TestNormalizeThinking(t *testing.T) {
+	if got := normalizeThinking(nil); got != nil {
+		t.Fatalf("normalizeThinking(nil) = %+v, want nil", got)
+	}
+
+	if got := normalizeThinking(&rawThinking{Levels: []string{}}); got == nil {
+		t.Fatal("empty rawThinking must yield non-nil ThinkingSupport")
+	} else if got.Min != 0 || got.Max != 0 || got.ZeroAllowed || got.DynamicAllowed || got.Levels != nil {
+		t.Fatalf("empty rawThinking = %+v, want zero values with nil Levels", got)
+	}
+
+	intp := func(v int) *int { return &v }
+	boolp := func(v bool) *bool { return &v }
+	partial := normalizeThinking(&rawThinking{Max: intp(4096)})
+	if partial == nil || partial.Max != 4096 {
+		t.Fatalf("partial rawThinking Max not copied: %+v", partial)
+	}
+	if partial.Min != 0 || partial.ZeroAllowed || partial.DynamicAllowed || partial.Levels != nil {
+		t.Fatalf("partial rawThinking leaked fields: %+v", partial)
+	}
+
+	levels := []string{"low", "high"}
+	full := normalizeThinking(&rawThinking{
+		Min:            intp(1024),
+		Max:            intp(8192),
+		ZeroAllowed:    boolp(true),
+		DynamicAllowed: boolp(true),
+		Levels:         levels,
+	})
+	if full == nil || full.Min != 1024 || full.Max != 8192 || !full.ZeroAllowed || !full.DynamicAllowed ||
+		!reflect.DeepEqual(full.Levels, []string{"low", "high"}) {
+		t.Fatalf("full rawThinking not copied exactly: %+v", full)
+	}
+	levels[0] = "mutated"
+	if !reflect.DeepEqual(full.Levels, []string{"low", "high"}) {
+		t.Fatalf("Levels not defensively copied: %+v", full.Levels)
+	}
+}
+
+func TestRefreshMalformedDataArray(t *testing.T) {
+	fc := &fakeClient{resp: pluginapi.HTTPResponse{
+		StatusCode: 200,
+		Body:       []byte(`{"data":[{"id":"glm-5.2","recommended_api":"chat-completions"}]}`),
+	}}
+	m := newManager(testCfg(), fc)
+	mustRefresh(t, m)
+
+	fc.set(pluginapi.HTTPResponse{StatusCode: 200, Body: []byte(`{"data":123}`)}, nil)
+	err := m.Refresh(context.Background(), testKey)
+	if err == nil || !strings.Contains(err.Error(), "invalid json") {
+		t.Fatalf("malformed data array error = %v, want invalid json category", err)
+	}
+	models := m.Models()
+	if len(models) != 1 || models[0].UpstreamID != "glm-5.2" {
+		t.Fatalf("stale snapshot lost after malformed data: %+v", models)
+	}
+	if _, ok := m.Lookup("glm-5.2"); !ok {
+		t.Fatal("stale snapshot must keep resolving glm-5.2 after malformed data")
 	}
 }
