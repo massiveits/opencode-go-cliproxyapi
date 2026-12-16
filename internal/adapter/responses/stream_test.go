@@ -172,6 +172,81 @@ func TestPassthroughCustomToolCallRestored(t *testing.T) {
 	}
 }
 
+func TestPassthroughNamespaceToolCallRestored(t *testing.T) {
+	rt := shared.NewResponseTools()
+	r := &shared.ResponsesRequest{Tools: []shared.RespTool{{
+		Type: "namespace", Name: "mcp__cua_repl",
+		Tools: []shared.RespTool{{Type: "function", Name: "js", Parameters: json.RawMessage(`{"type":"object"}`)}},
+	}}}
+	if _, eErr := rt.Normalize(r, EndpointPath); eErr != nil {
+		t.Fatalf("Normalize: %v", eErr)
+	}
+	sc := NewStreamConverter("openai-response", rt)
+	raw := frame("response.output_item.added", `{"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"mcp__cua_repl__js","arguments":""}}`) +
+		frame("response.function_call_arguments.delta", `{"type":"response.function_call_arguments.delta","item_id":"fc_1","output_index":0,"delta":"{}"}`) +
+		frame("response.function_call_arguments.done", `{"type":"response.function_call_arguments.done","item_id":"fc_1","output_index":0,"name":"mcp__cua_repl__js","arguments":"{}"}`) +
+		frame("response.output_item.done", `{"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"mcp__cua_repl__js","arguments":"{}"}}`) +
+		frame("response.completed", `{"type":"response.completed","response":{"output":[{"type":"function_call","id":"fc_1","call_id":"call_1","name":"mcp__cua_repl__js","arguments":"{}"}]}}`)
+	events, done, eErr := feedChunks(t, sc, chunked(raw))
+	if eErr != nil || !done {
+		t.Fatalf("done=%v err=%v", done, eErr)
+	}
+	if len(events) != 5 {
+		t.Fatalf("events=%d: %s", len(events), events)
+	}
+	checkItem := func(index int, wantEvent string) {
+		t.Helper()
+		ev, data := parseSSE(t, events[index])
+		if ev != wantEvent {
+			t.Fatalf("event %d = %q, want %q", index, ev, wantEvent)
+		}
+		var payload map[string]any
+		if err := json.Unmarshal([]byte(data), &payload); err != nil {
+			t.Fatalf("event %d not JSON: %v", index, err)
+		}
+		item, _ := payload["item"].(map[string]any)
+		if item == nil {
+			item = payload["response"].(map[string]any)["output"].([]any)[0].(map[string]any)
+		}
+		if item["name"] != "js" || item["namespace"] != "mcp__cua_repl" {
+			t.Fatalf("event %d identity not restored: %v", index, item)
+		}
+	}
+	checkItem(0, "response.output_item.added")
+	// Argument delta frames reference the item only; they pass through verbatim.
+	if ev, _ := parseSSE(t, events[1]); ev != "response.function_call_arguments.delta" {
+		t.Fatalf("event 1 = %q", ev)
+	}
+	ev, data := parseSSE(t, events[2])
+	if ev != "response.function_call_arguments.done" {
+		t.Fatalf("event 2 = %q", ev)
+	}
+	var argsDone map[string]any
+	if err := json.Unmarshal([]byte(data), &argsDone); err != nil {
+		t.Fatalf("args done not JSON: %v", err)
+	}
+	if argsDone["name"] != "js" || argsDone["arguments"] != "{}" {
+		t.Fatalf("args done not restored: %v", argsDone)
+	}
+	checkItem(3, "response.output_item.done")
+	ev, data = parseSSE(t, events[4])
+	if ev != "response.completed" {
+		t.Fatalf("event 4 = %q", ev)
+	}
+	var completed struct {
+		Response struct {
+			Output []map[string]any `json:"output"`
+		} `json:"response"`
+	}
+	if err := json.Unmarshal([]byte(data), &completed); err != nil {
+		t.Fatalf("completed not JSON: %v", err)
+	}
+	if len(completed.Response.Output) != 1 || completed.Response.Output[0]["name"] != "js" ||
+		completed.Response.Output[0]["namespace"] != "mcp__cua_repl" {
+		t.Fatalf("terminal identity not restored: %v", completed.Response.Output)
+	}
+}
+
 func TestPassthroughNonCustomToolUntouched(t *testing.T) {
 	rt := shared.NewResponseTools()
 	r := &shared.ResponsesRequest{Tools: []shared.RespTool{{Type: "function", Name: "lookup"}}}

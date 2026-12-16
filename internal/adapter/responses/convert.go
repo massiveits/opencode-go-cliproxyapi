@@ -64,7 +64,7 @@ func ConvertNonStreamResponse(sourceFormat string, status int, upstreamBody []by
 		if !json.Valid(upstreamBody) {
 			return nil, errclass.Translation("malformed Responses response JSON")
 		}
-		return restoreCustomPassthrough(upstreamBody, shared.ResponseToolContext(tools)), nil
+		return restorePassthrough(upstreamBody, shared.ResponseToolContext(tools)), nil
 	case "openai":
 		return responsesToChat(upstreamBody)
 	case "claude":
@@ -74,10 +74,12 @@ func ConvertNonStreamResponse(sourceFormat string, status int, upstreamBody []by
 	}
 }
 
-// restoreCustomPassthrough rewrites function_call output items for custom
-// tools into their custom_tool_call shape on the native passthrough path;
-// bodies without output arrays or custom tools pass through untouched.
-func restoreCustomPassthrough(body []byte, rt *shared.ResponseTools) []byte {
+// restorePassthrough rewrites function_call output items on the native
+// passthrough path: flattened namespace wire names regain their leaf name
+// and namespace, and items originally declared as custom tools become
+// custom_tool_call items. Bodies without output arrays, or with nothing to
+// restore, pass through untouched.
+func restorePassthrough(body []byte, rt *shared.ResponseTools) []byte {
 	var doc map[string]any
 	if err := json.Unmarshal(body, &doc); err != nil {
 		return body
@@ -89,18 +91,12 @@ func restoreCustomPassthrough(body []byte, rt *shared.ResponseTools) []byte {
 	changed := false
 	for _, entry := range raw {
 		item, ok := entry.(map[string]any)
-		if !ok || item["type"] != "function_call" {
+		if !ok {
 			continue
 		}
-		name, _ := item["name"].(string)
-		if !rt.IsCustom(name) {
-			continue
+		if restorePassthroughItem(item, rt) {
+			changed = true
 		}
-		args, _ := item["arguments"].(string)
-		item["type"] = "custom_tool_call"
-		item["input"] = shared.UnwrapCustomToolInput(args)
-		delete(item, "arguments")
-		changed = true
 	}
 	if !changed {
 		return body
@@ -110,6 +106,40 @@ func restoreCustomPassthrough(body []byte, rt *shared.ResponseTools) []byte {
 		return body
 	}
 	return out
+}
+
+// restorePassthroughItem restores the original identity behind a flattened
+// namespaced wire name, and converts custom tools to their custom_tool_call
+// shape. Unknown names are left untouched so unrelated items pass through
+// verbatim.
+func restorePassthroughItem(item map[string]any, rt *shared.ResponseTools) bool {
+	if item["type"] != "function_call" {
+		return false
+	}
+	name, _ := item["name"].(string)
+	restored, namespace, isCustom := rt.Restore(name)
+	if restored == name && namespace == "" && !isCustom {
+		return false
+	}
+	changed := false
+	if restored != name {
+		item["name"] = restored
+		changed = true
+	}
+	if namespace != "" {
+		if current, _ := item["namespace"].(string); current != namespace {
+			item["namespace"] = namespace
+			changed = true
+		}
+	}
+	if isCustom {
+		args, _ := item["arguments"].(string)
+		item["type"] = "custom_tool_call"
+		item["input"] = shared.UnwrapCustomToolInput(args)
+		delete(item, "arguments")
+		changed = true
+	}
+	return changed
 }
 
 // decodeResp validates and decodes an upstream non-stream Responses body;

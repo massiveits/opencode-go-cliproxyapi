@@ -48,6 +48,21 @@ func TestIdentity(t *testing.T) {
 	}
 }
 
+func TestRestore(t *testing.T) {
+	var nilTools *ResponseTools
+	if restored, ns, custom := nilTools.Restore("plain"); restored != "plain" || ns != "" || custom {
+		t.Fatalf("nil restore = (%q, %q, %v)", restored, ns, custom)
+	}
+	rt := NewResponseTools()
+	rt.names["mcp__cua_repl__js"] = responseToolIdentity{name: "js", namespace: "mcp__cua_repl"}
+	if restored, ns, custom := rt.Restore("mcp__cua_repl__js"); restored != "js" || ns != "mcp__cua_repl" || custom {
+		t.Fatalf("restore = (%q, %q, %v)", restored, ns, custom)
+	}
+	if restored, ns, custom := rt.Restore("plain"); restored != "plain" || ns != "" || custom {
+		t.Fatalf("plain restore = (%q, %q, %v)", restored, ns, custom)
+	}
+}
+
 func TestNormalizeMergesAdditionalTools(t *testing.T) {
 	r := reqWithInput(t, []any{
 		map[string]any{"type": "additional_tools", "tools": []any{
