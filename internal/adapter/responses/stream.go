@@ -372,12 +372,17 @@ func (sc *StreamConverter) convertEvent(eventType, payload string) ([][]byte, bo
 // raw block, byte-identical to the upstream bytes); terminal events flip
 // done. Failure/error payloads are the only ones parsed — best-effort, so
 // an unparseable failure degrades to a retryable upstream error rather
-// than failing the passthrough contract. Items for tools originally
-// declared as custom restore to custom_tool_call shapes so native clients
-// can dispatch them.
+// than failing the passthrough contract. Items whose wire name came from a
+// flattened namespace or a custom tool declaration are restored to their
+// original identity so native clients can dispatch them.
 func (sc *StreamConverter) passthroughEvent(eventType, payload string, raw []byte) ([][]byte, bool, *errclass.Error) {
 	switch eventType {
 	case "response.completed", "response.incomplete":
+		if sc.respTools != nil {
+			if rewritten, ok := sc.restoreTerminalOutput(eventType, payload); ok {
+				return [][]byte{rewritten}, true, nil
+			}
+		}
 		return [][]byte{raw}, true, nil
 	case "response.failed", "error":
 		var ev failureEvent
@@ -385,14 +390,14 @@ func (sc *StreamConverter) passthroughEvent(eventType, payload string, raw []byt
 		return nil, false, failureError(&ev)
 	case "response.output_item.added", "response.output_item.done":
 		if sc.respTools != nil {
-			if rewritten, ok := sc.restoreCustomItem(eventType, payload); ok {
+			if rewritten, ok := sc.restoreItem(eventType, payload); ok {
 				return [][]byte{rewritten}, false, nil
 			}
 		}
 		return [][]byte{raw}, false, nil
 	case "response.function_call_arguments.done":
 		if sc.respTools != nil {
-			if rewritten, ok := sc.restoreCustomInputDone(payload); ok {
+			if rewritten, ok := sc.restoreArgsDone(payload); ok {
 				return [][]byte{rewritten}, false, nil
 			}
 		}
@@ -402,10 +407,11 @@ func (sc *StreamConverter) passthroughEvent(eventType, payload string, raw []byt
 	}
 }
 
-// restoreCustomItem rewrites a function_call output item for a custom tool
-// into its custom_tool_call shape; non-custom items report false so the
-// caller falls back to verbatim passthrough.
-func (sc *StreamConverter) restoreCustomItem(eventType, payload string) ([]byte, bool) {
+// restoreItem rewrites a function_call output item whose wire name carries
+// flattened namespace identity (leaf name plus namespace restored) or was
+// originally declared as a custom tool (custom_tool_call shape). Items that
+// need no restoration report false so the caller echoes the frame verbatim.
+func (sc *StreamConverter) restoreItem(eventType, payload string) ([]byte, bool) {
 	var doc map[string]any
 	if err := json.Unmarshal([]byte(payload), &doc); err != nil {
 		return nil, false
@@ -419,61 +425,110 @@ func (sc *StreamConverter) restoreCustomItem(eventType, payload string) ([]byte,
 		return nil, false
 	}
 	name, _ := item["name"].(string)
-	if !sc.respTools.IsCustom(name) {
+	restored, namespace, isCustom := sc.respTools.Restore(name)
+	if restored == name && namespace == "" && !isCustom {
 		return nil, false
 	}
-	args, _ := item["arguments"].(string)
-	item["type"] = "custom_tool_call"
-	if eventType == "response.output_item.added" {
-		item["input"] = ""
-	} else {
-		item["input"] = shared.UnwrapCustomToolInput(args)
+	if restored != name {
+		item["name"] = restored
 	}
-	delete(item, "arguments")
-	// Remember both item identifiers: a later
-	// response.function_call_arguments.done may reference the item by
-	// item_id alone without repeating the tool name.
-	if id, _ := item["id"].(string); id != "" {
-		sc.customItems[id] = struct{}{}
+	if namespace != "" {
+		item["namespace"] = namespace
 	}
-	if id, _ := item["call_id"].(string); id != "" {
-		sc.customItems[id] = struct{}{}
+	if isCustom {
+		args, _ := item["arguments"].(string)
+		item["type"] = "custom_tool_call"
+		if eventType == "response.output_item.added" {
+			item["input"] = ""
+		} else {
+			item["input"] = shared.UnwrapCustomToolInput(args)
+		}
+		delete(item, "arguments")
+		// Remember both item identifiers: a later
+		// response.function_call_arguments.done may reference the item by
+		// item_id alone without repeating the tool name.
+		if id, _ := item["id"].(string); id != "" {
+			sc.customItems[id] = struct{}{}
+		}
+		if id, _ := item["call_id"].(string); id != "" {
+			sc.customItems[id] = struct{}{}
+		}
 	}
 	return shared.SSEEvent(eventType, doc), true
 }
 
-// restoreCustomInputDone rewrites a function_call_arguments.done event for
-// a custom tool into its custom_tool_call_input.done shape; non-custom
-// events report false so the caller falls back to verbatim passthrough.
-func (sc *StreamConverter) restoreCustomInputDone(payload string) ([]byte, bool) {
+// restoreArgsDone rewrites a function_call_arguments.done event for a custom
+// tool into its custom_tool_call_input.done shape, or restores the leaf name
+// of a flattened namespaced wire name in its name field. Events needing no
+// change report false so the caller falls back to verbatim passthrough.
+func (sc *StreamConverter) restoreArgsDone(payload string) ([]byte, bool) {
 	var doc map[string]any
 	if err := json.Unmarshal([]byte(payload), &doc); err != nil {
 		return nil, false
 	}
-	custom := false
-	if name, _ := doc["name"].(string); sc.respTools.IsCustom(name) {
-		custom = true
-	}
+	name, _ := doc["name"].(string)
+	custom := sc.respTools.IsCustom(name)
 	if !custom {
 		if id, _ := doc["item_id"].(string); id != "" {
 			_, custom = sc.customItems[id]
 		}
 	}
-	if !custom {
+	if custom {
+		args, _ := doc["arguments"].(string)
+		out := map[string]any{
+			"type":  "response.custom_tool_call_input.done",
+			"input": shared.UnwrapCustomToolInput(args),
+		}
+		if v, ok := doc["item_id"]; ok {
+			out["item_id"] = v
+		}
+		if v, ok := doc["output_index"]; ok {
+			out["output_index"] = v
+		}
+		return shared.SSEEvent("response.custom_tool_call_input.done", out), true
+	}
+	if name == "" {
 		return nil, false
 	}
-	args, _ := doc["arguments"].(string)
-	out := map[string]any{
-		"type":  "response.custom_tool_call_input.done",
-		"input": shared.UnwrapCustomToolInput(args),
+	restored, _, _ := sc.respTools.Restore(name)
+	if restored == name {
+		return nil, false
 	}
-	if v, ok := doc["item_id"]; ok {
-		out["item_id"] = v
+	doc["name"] = restored
+	return shared.SSEEvent("response.function_call_arguments.done", doc), true
+}
+
+// restoreTerminalOutput rewrites function_call items in the terminal
+// response.completed / response.incomplete response.output array so items
+// flattened upstream regain their leaf name, namespace and custom shape.
+// Payloads with nothing to restore report false.
+func (sc *StreamConverter) restoreTerminalOutput(eventType, payload string) ([]byte, bool) {
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(payload), &doc); err != nil {
+		return nil, false
 	}
-	if v, ok := doc["output_index"]; ok {
-		out["output_index"] = v
+	resp, ok := doc["response"].(map[string]any)
+	if !ok {
+		return nil, false
 	}
-	return shared.SSEEvent("response.custom_tool_call_input.done", out), true
+	raw, ok := resp["output"].([]any)
+	if !ok {
+		return nil, false
+	}
+	changed := false
+	for _, entry := range raw {
+		item, ok := entry.(map[string]any)
+		if !ok {
+			continue
+		}
+		if restorePassthroughItem(item, sc.respTools) {
+			changed = true
+		}
+	}
+	if !changed {
+		return nil, false
+	}
+	return shared.SSEEvent(eventType, doc), true
 }
 
 // textDelta emits one output text delta: a plain Chat Completions content

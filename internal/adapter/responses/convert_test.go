@@ -78,6 +78,47 @@ func TestConvertResponsesPassthroughCustomToolRestored(t *testing.T) {
 	}
 }
 
+func TestConvertResponsesPassthroughNamespaceToolRestored(t *testing.T) {
+	rt := shared.NewResponseTools()
+	r := &shared.ResponsesRequest{Tools: []shared.RespTool{{
+		Type: "namespace", Name: "mcp__cua_repl",
+		Tools: []shared.RespTool{{
+			Type: "function", Name: "js",
+			Parameters: json.RawMessage(`{"type":"object","properties":{"code":{"type":"string"}}}`),
+		}},
+	}}}
+	if _, eErr := rt.Normalize(r, EndpointPath); eErr != nil {
+		t.Fatalf("Normalize: %v", eErr)
+	}
+	body := `{"id":"resp_ns","status":"completed","model":"deepseek-v4.1-flash","output":[{"type":"function_call","call_id":"call_1","name":"mcp__cua_repl__js","arguments":"{}"}],"usage":{"input_tokens":1,"output_tokens":1}}`
+	out, eErr := ConvertNonStreamResponse("openai-response", 200, []byte(body), rt)
+	if eErr != nil {
+		t.Fatalf("convert: %v", eErr)
+	}
+	var doc struct {
+		Output []map[string]any `json:"output"`
+	}
+	if err := json.Unmarshal(out, &doc); err != nil {
+		t.Fatalf("not JSON: %v", err)
+	}
+	if len(doc.Output) != 1 {
+		t.Fatalf("output = %v", doc.Output)
+	}
+	item := doc.Output[0]
+	if item["type"] != "function_call" || item["name"] != "js" || item["namespace"] != "mcp__cua_repl" {
+		t.Fatalf("namespace identity not restored: %v", item)
+	}
+	if _, has := item["arguments"]; !has {
+		t.Fatalf("arguments dropped: %v", item)
+	}
+	// A function tool with a flat name passes through byte-identical.
+	flat := `{"id":"resp_f","status":"completed","model":"m","output":[{"type":"function_call","call_id":"call_1","name":"get_weather","arguments":"{}"}],"usage":{"input_tokens":1,"output_tokens":1}}`
+	out, eErr = ConvertNonStreamResponse("openai-response", 200, []byte(flat), rt)
+	if eErr != nil || string(out) != flat {
+		t.Fatalf("flat passthrough = %s %v", out, eErr)
+	}
+}
+
 func TestConvertResponsesToChatTextOnly(t *testing.T) {
 	out, eErr := ConvertNonStreamResponse("openai", 200, []byte(respTextOnly))
 	if eErr != nil {

@@ -54,6 +54,14 @@ func (t *ResponseTools) Identity(name string) responseToolIdentity {
 	return responseToolIdentity{name: name}
 }
 
+// Restore resolves a wire tool name to its original leaf name, namespace
+// and custom-tool marker. Unknown names (and a nil registry) pass through
+// as a plain function with no namespace.
+func (t *ResponseTools) Restore(name string) (restored, namespace string, isCustom bool) {
+	id := t.Identity(name)
+	return id.name, id.namespace, id.isCustom
+}
+
 // IsCustom reports whether a wire tool name was originally declared as
 // type "custom". Unknown names (and a nil registry) report false.
 func (t *ResponseTools) IsCustom(name string) bool {
