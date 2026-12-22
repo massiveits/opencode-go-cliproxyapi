@@ -8,7 +8,7 @@
 {"id":"mixed-dupes","recommended_api":"messages",
  "modalities":{"input":["audio/wav","text","image/png","image","video/mp4","video","audio","IMAGE/HEIC","application/pdf"],"output":["text","decision","decision"]}},
 {"id":"pdf-only","recommended_api":"chat-completions",
- "modalities":{"input":["application/pdf"],"output":["application/pdf"]}},
+ "modalities":{"input":["application/pdf","application/pdf"],"output":["application/pdf"]}},
 {"id":"case-mime","recommended_api":"chat-completions",
  "modalities":{"input":[" IMAGE/HEIC "],"output":["text"]}},
 {"id":"flat-mime","recommended_api":"chat-completions","input_modalities":["text","image/webp"],"output_modalities":["text","audio/mpeg"]}

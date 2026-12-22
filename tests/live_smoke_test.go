@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -850,4 +851,43 @@ func TestLiveEdgeCases(t *testing.T) {
 		}
 		t.Logf("Claude tool result image successfully accepted and routed to Chat Completions")
 	})
+}
+
+// TestLiveCatalogModalities checks that MIME entries in the OpenCode Go
+// catalog's modalities.input are normalized to coarse modality names on the
+// Codex/pi model list, so vision-capable models advertise image input.
+func TestLiveCatalogModalities(t *testing.T) {
+	client := &http.Client{Timeout: 30 * time.Second}
+	req, _ := http.NewRequest(http.MethodGet, cpaHost+"/v1/models?client_version=pi", nil)
+	req.Header.Set("Authorization", "Bearer "+cpaKey)
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("request failed: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		t.Fatalf("expected HTTP 200, got %d: %s", resp.StatusCode, string(body))
+	}
+	var catalog struct {
+		Models []struct {
+			Slug            string   `json:"slug"`
+			InputModalities []string `json:"input_modalities"`
+		} `json:"models"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&catalog); err != nil {
+		t.Fatalf("decode JSON: %v", err)
+	}
+	want := modelID("deepseek-v4.1-flash")
+	bySlug := make(map[string][]string, len(catalog.Models))
+	for _, m := range catalog.Models {
+		bySlug[m.Slug] = m.InputModalities
+	}
+	modalities, ok := bySlug[want]
+	if !ok {
+		t.Fatalf("%s not listed", want)
+	}
+	if !slices.Contains(modalities, "image") {
+		t.Fatalf("%s input_modalities = %v, want image", want, modalities)
+	}
 }
