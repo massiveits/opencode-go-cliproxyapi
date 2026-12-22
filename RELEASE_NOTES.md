@@ -1,3 +1,9 @@
+## Unreleased
+
+### Fixed
+
+- Preserve the OpenCode Go catalog `limit.input` value in registered model metadata as `InputTokenLimit`. The plugin logs a warning for invalid values and leaves the field at zero.
+
 ## What's Changed
 
 ### Changes

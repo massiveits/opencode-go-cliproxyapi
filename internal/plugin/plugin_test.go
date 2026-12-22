@@ -464,7 +464,7 @@ func TestRegisterSuccessPublishesModels(t *testing.T) {
 	}
 	got := static.Models[0]
 	if got.ID != "opencode-go/glm-5.3" || got.Object != "model" || got.OwnedBy != ProviderID ||
-		got.DisplayName != "glm-5.3" || got.ContextLength != 0 || got.MaxCompletionTokens != 0 ||
+		got.DisplayName != "glm-5.3" || got.ContextLength != 0 || got.InputTokenLimit != 0 || got.MaxCompletionTokens != 0 ||
 		len(got.SupportedInputModalities) != 0 || len(got.SupportedOutputModalities) != 0 {
 		t.Fatalf("model info = %+v", got)
 	}
