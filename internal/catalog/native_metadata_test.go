@@ -86,6 +86,49 @@ func TestNativeNestedMetadata(t *testing.T) {
 	}
 }
 
+// mimeModalityCatalog mirrors the current OpenCode Go /models shape, which
+// reports MIME types in modalities.input instead of coarse modality names.
+const mimeModalityCatalog = `{"data":[
+{"id":"deepseek-v4.1-flash","recommended_api":"chat-completions",
+ "modalities":{"input":["text","image/jpeg","image/png","image/gif","image/webp"],"output":["text"]}},
+{"id":"glm-5.3-flash","recommended_api":"chat-completions",
+ "modalities":{"input":["text","image/jpeg","video/mp4","video/quicktime","audio/mpeg"],"output":["text"]}},
+{"id":"gpt-5.6-luna","recommended_api":"responses",
+ "modalities":{"input":["text","image/jpeg","application/pdf"],"output":["text"]}},
+{"id":"mixed-dupes","recommended_api":"messages",
+ "modalities":{"input":["audio/wav","text","image/png","image","video/mp4","video","audio","IMAGE/HEIC","application/pdf"],"output":["text","decision","decision"]}},
+{"id":"pdf-only","recommended_api":"chat-completions",
+ "modalities":{"input":["application/pdf"],"output":["application/pdf"]}},
+{"id":"case-mime","recommended_api":"chat-completions",
+ "modalities":{"input":[" IMAGE/HEIC "],"output":["text"]}},
+{"id":"flat-mime","recommended_api":"chat-completions","input_modalities":["text","image/webp"],"output_modalities":["text","audio/mpeg"]}
+]}`
+
+func TestNativeMIMEModalitiesNormalized(t *testing.T) {
+	m := nativeManager(t, mimeModalityCatalog)
+	models := m.Models()
+	if len(models) != 7 {
+		t.Fatalf("every entry must stay routable, got %d: %+v (unsupported %+v)", len(models), models, m.Unsupported())
+	}
+	for _, tc := range []struct {
+		id            string
+		input, output []string
+	}{
+		{"deepseek-v4.1-flash", []string{"text", "image"}, []string{"text"}},
+		{"glm-5.3-flash", []string{"text", "image", "video", "audio"}, []string{"text"}},
+		{"gpt-5.6-luna", []string{"text", "image"}, []string{"text"}},
+		{"mixed-dupes", []string{"audio", "text", "image", "video"}, []string{"text", "decision"}},
+		{"pdf-only", []string{"application/pdf"}, []string{"application/pdf"}},
+		{"case-mime", []string{"image"}, []string{"text"}},
+		{"flat-mime", []string{"text", "image"}, []string{"text", "audio"}},
+	} {
+		got := findModel(t, models, tc.id)
+		if !reflect.DeepEqual(got.InputModes, tc.input) || !reflect.DeepEqual(got.OutputModes, tc.output) {
+			t.Errorf("%s: got in=%v out=%v, want in=%v out=%v", tc.id, got.InputModes, got.OutputModes, tc.input, tc.output)
+		}
+	}
+}
+
 func TestNativeMetadataSurvivesSeedAndStaleRefresh(t *testing.T) {
 	fc := &fakeClient{resp: pluginapi.HTTPResponse{StatusCode: 200, Body: []byte(nativeCatalog)}}
 	m := newManager(testCfg(), fc)
