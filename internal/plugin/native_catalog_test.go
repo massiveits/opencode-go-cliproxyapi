@@ -30,3 +30,26 @@ func TestRegisterPublishesNativeNestedMetadata(t *testing.T) {
 		t.Fatalf("capabilities.reasoning must not synthesize thinking levels: %+v", got.Thinking)
 	}
 }
+
+func TestRegisterNormalizesMIMEModalities(t *testing.T) {
+	const body = `{"data":[{"id":"deepseek-v4.1-flash","recommended_api":"chat-completions",` +
+		`"modalities":{"input":["text","image/jpeg","image/png","audio/mpeg","video/mp4","application/pdf","image"],` +
+		`"output":["text","audio/mpeg"]}}]}`
+	m, _ := newTestManager(catalogResponder(true, body))
+	t.Cleanup(func() { _, _ = m.HandleCall("plugin.shutdown", nil) })
+	if _, err := m.HandleCall("plugin.register", lifecycleRequestBody(testValidYAML)); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	var static pluginapi.ModelResponse
+	decodeResult(t, mustHandle(t, m, "model.static", nil), &static)
+	if len(static.Models) != 1 {
+		t.Fatalf("static = %+v", static)
+	}
+	got := static.Models[0]
+	if !reflect.DeepEqual(got.SupportedInputModalities, []string{"text", "image", "audio", "video"}) {
+		t.Errorf("input modalities = %v, want [text image audio video]", got.SupportedInputModalities)
+	}
+	if !reflect.DeepEqual(got.SupportedOutputModalities, []string{"text", "audio"}) {
+		t.Errorf("output modalities = %v, want [text audio]", got.SupportedOutputModalities)
+	}
+}

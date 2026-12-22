@@ -466,9 +466,45 @@ func nativeMetadata(e rawModel) (modelMetadata, []string) {
 	return modelMetadata{
 		contextLimit: pick("context", limit.Context, e.ContextLength),
 		outputLimit:  pick("output", limit.Output, e.MaxOutputTokens),
-		inputModes:   firstNonEmpty(modalities.Input, e.InputModes, e.InputModalities),
-		outputModes:  firstNonEmpty(modalities.Output, e.OutputModes, e.OutputModalities),
+		inputModes:   normalizeModalities(firstNonEmpty(modalities.Input, e.InputModes, e.InputModalities)),
+		outputModes:  normalizeModalities(firstNonEmpty(modalities.Output, e.OutputModes, e.OutputModalities)),
 	}, warns
+}
+
+// normalizeModalities maps catalog MIME types to the coarse names CPA clients
+// expect. Keeping an all-unknown list intact prevents CPA from treating it as
+// undeclared and inheriting template modalities.
+func normalizeModalities(modes []string) []string {
+	if len(modes) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(modes))
+	var unknown []string
+	seen := make(map[string]bool, len(modes))
+	for _, mode := range modes {
+		if major, _, ok := strings.Cut(mode, "/"); ok {
+			major = strings.ToLower(strings.TrimSpace(major))
+			switch major {
+			case "image", "audio", "video":
+				mode = major
+			default:
+				if !seen[mode] {
+					seen[mode] = true
+					unknown = append(unknown, mode)
+				}
+				continue
+			}
+		}
+		if seen[mode] {
+			continue
+		}
+		seen[mode] = true
+		out = append(out, mode)
+	}
+	if len(out) == 0 {
+		return unknown
+	}
+	return out
 }
 
 // positiveInt accepts a JSON number that is a positive integer within int64.
