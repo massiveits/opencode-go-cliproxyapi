@@ -429,9 +429,11 @@ type modelMetadata struct {
 
 // nativeMetadata resolves limits and modalities. A valid nested native value
 // (limit.context/output, modalities.input/output) takes precedence over the
-// legacy flat fields, which remain the fallback. Limits must be positive
-// integers; anything else is ignored with a diagnostic. Only these fields
-// are read: capability flags such as reasoning do not imply effort levels.
+// legacy flat fields, which remain the fallback. Modality entries are
+// normalized to coarse modality names (see normalizeModalities). Limits must
+// be positive integers; anything else is ignored with a diagnostic. Only
+// these fields are read: capability flags such as reasoning do not imply
+// effort levels.
 func nativeMetadata(e rawModel) (modelMetadata, []string) {
 	var warns []string
 	var limit struct {
@@ -466,9 +468,48 @@ func nativeMetadata(e rawModel) (modelMetadata, []string) {
 	return modelMetadata{
 		contextLimit: pick("context", limit.Context, e.ContextLength),
 		outputLimit:  pick("output", limit.Output, e.MaxOutputTokens),
-		inputModes:   firstNonEmpty(modalities.Input, e.InputModes, e.InputModalities),
-		outputModes:  firstNonEmpty(modalities.Output, e.OutputModes, e.OutputModalities),
+		inputModes:   normalizeModalities(firstNonEmpty(modalities.Input, e.InputModes, e.InputModalities)),
+		outputModes:  normalizeModalities(firstNonEmpty(modalities.Output, e.OutputModes, e.OutputModalities)),
 	}, warns
+}
+
+// normalizeModalities maps MIME media types from the catalog (image/*,
+// audio/*, video/*) to the coarse modality names CPA clients expect, keeps
+// coarse tokens unchanged, and removes duplicates while preserving first-seen
+// order. Other MIME types are dropped unless no coarse token remains, in
+// which case they are kept so a declared list never becomes undeclared and
+// inherits CPA template modalities.
+func normalizeModalities(modes []string) []string {
+	if len(modes) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(modes))
+	var unknown []string
+	seen := make(map[string]bool, len(modes))
+	for _, mode := range modes {
+		if major, _, ok := strings.Cut(mode, "/"); ok {
+			major = strings.ToLower(strings.TrimSpace(major))
+			switch major {
+			case "image", "audio", "video":
+				mode = major
+			default:
+				if !seen[mode] {
+					seen[mode] = true
+					unknown = append(unknown, mode)
+				}
+				continue
+			}
+		}
+		if seen[mode] {
+			continue
+		}
+		seen[mode] = true
+		out = append(out, mode)
+	}
+	if len(out) == 0 {
+		return unknown
+	}
+	return out
 }
 
 // positiveInt accepts a JSON number that is a positive integer within int64.
