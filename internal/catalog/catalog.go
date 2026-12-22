@@ -23,6 +23,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 
 	"opencode-go-cliproxyapi/internal/config"
+	"opencode-go-cliproxyapi/internal/thinking"
 )
 
 // catalogBudgetFloor keeps an undersized max-response-bytes knob from
@@ -89,10 +90,10 @@ type HostClient interface {
 }
 
 // rawModel tolerantly decodes one catalog entry; unknown fields —
-// including protocol/endpoint fields the catalog does not provide and
-// reasoning/tool_calling flags the plugin does not act on — are ignored via
-// json tags. Modality metadata accepts both flat spellings and the current
-// native nested limit/modalities objects (see nativeMetadata).
+// including protocol/endpoint fields the catalog does not provide — are
+// ignored via json tags. Metadata accepts both flat legacy spellings and the
+// current native nested limit/modalities/capabilities objects (see
+// nativeMetadata and nativeThinking).
 type rawModel struct {
 	ID               string       `json:"id"`
 	DisplayName      string       `json:"display_name"`
@@ -103,10 +104,12 @@ type rawModel struct {
 	InputModalities  []string     `json:"input_modalities"`
 	OutputModalities []string     `json:"output_modalities"`
 	Thinking         *rawThinking `json:"thinking"`
-	// Current OpenCode Go metadata nests limits and modalities. Kept raw so
-	// one malformed object is diagnosed instead of failing the catalog.
+	// Current OpenCode Go metadata nests limits, modalities, and reasoning
+	// capabilities. Kept raw so one malformed object is diagnosed instead of
+	// failing the catalog.
 	Limit          json.RawMessage `json:"limit"`
 	Modalities     json.RawMessage `json:"modalities"`
+	Capabilities   json.RawMessage `json:"capabilities"`
 	RecommendedAPI json.RawMessage `json:"recommended_api"`
 }
 
@@ -120,6 +123,24 @@ type rawThinking struct {
 	ZeroAllowed    *bool    `json:"zero_allowed"`
 	DynamicAllowed *bool    `json:"dynamic_allowed"`
 	Levels         []string `json:"levels"`
+}
+
+// rawCapabilities decodes the native capability envelope; reasoning stays raw
+// so malformed or non-object shapes are diagnosed and fall back to the legacy
+// thinking field.
+type rawCapabilities struct {
+	Reasoning json.RawMessage `json:"reasoning"`
+}
+
+// rawCapabilityReasoning decodes the native capabilities.reasoning object.
+// The default selector is intentionally absent: pluginapi.ThinkingSupport has
+// no default field. Budget stays raw so an invalid max is diagnosed without
+// discarding the rest of the reasoning metadata.
+type rawCapabilityReasoning struct {
+	Supported bool            `json:"supported"`
+	Effort    []string        `json:"effort"`
+	Toggle    bool            `json:"toggle"`
+	Budget    json.RawMessage `json:"budget"`
 }
 
 // Manager owns the catalog snapshot. All accessors are safe for
@@ -289,6 +310,8 @@ func (m *Manager) swap(entries []rawModel, extraWarns ...string) {
 		}
 		meta, metaWarns := nativeMetadata(e)
 		warns = append(warns, metaWarns...)
+		thinkingSupport, thinkWarns := nativeThinking(e)
+		warns = append(warns, thinkWarns...)
 		display := e.DisplayName
 		if display == "" {
 			display = e.ID
@@ -303,7 +326,7 @@ func (m *Manager) swap(entries []rawModel, extraWarns ...string) {
 			OutputLimit:  meta.outputLimit,
 			InputModes:   meta.inputModes,
 			OutputModes:  meta.outputModes,
-			Thinking:     normalizeThinking(e.Thinking),
+			Thinking:     thinkingSupport,
 		}
 		// With a prefix enabled, one record's PublicID can equal another
 		// record's UpstreamID (upstream "foo" and "opencode-go/foo" both
@@ -430,8 +453,8 @@ type modelMetadata struct {
 // nativeMetadata resolves limits and modalities. A valid nested native value
 // (limit.context/output, modalities.input/output) takes precedence over the
 // legacy flat fields, which remain the fallback. Limits must be positive
-// integers; anything else is ignored with a diagnostic. Only these fields
-// are read: capability flags such as reasoning do not imply effort levels.
+// integers; anything else is ignored with a diagnostic. Reasoning
+// capabilities are resolved separately by nativeThinking.
 func nativeMetadata(e rawModel) (modelMetadata, []string) {
 	var warns []string
 	var limit struct {
@@ -480,8 +503,90 @@ func positiveInt(v any) (int64, bool) {
 	return int64(f), true
 }
 
-// normalizeThinking converts the decoded raw thinking object into its
-// pluginapi form; absent objects yield nil, partial ones a partial struct.
+// nativeThinking resolves a model's reasoning capability. A valid native
+// capabilities.reasoning object takes precedence over the legacy top-level
+// thinking object; when the native object is absent, non-object, or malformed
+// (diagnosed here), the legacy field remains the fallback.
+func nativeThinking(e rawModel) (*pluginapi.ThinkingSupport, []string) {
+	var warns []string
+	if len(e.Capabilities) > 0 && string(bytes.TrimSpace(e.Capabilities)) != "null" {
+		var caps rawCapabilities
+		if err := json.Unmarshal(e.Capabilities, &caps); err != nil {
+			warns = append(warns, fmt.Sprintf("model %q: ignoring malformed capabilities metadata", e.ID))
+		} else if r := bytes.TrimSpace(caps.Reasoning); len(r) > 0 && string(r) != "null" {
+			var raw rawCapabilityReasoning
+			if err := json.Unmarshal(r, &raw); err != nil {
+				warns = append(warns, fmt.Sprintf("model %q: ignoring malformed capabilities.reasoning metadata", e.ID))
+			} else {
+				t, budgetWarns := normalizeCapabilityReasoning(raw, e.ID)
+				warns = append(warns, budgetWarns...)
+				return t, warns
+			}
+		}
+	}
+	return normalizeThinking(e.Thinking), warns
+}
+
+// normalizeCapabilityReasoning maps the native capabilities.reasoning object
+// onto pluginapi.ThinkingSupport. supported:false (and a supported capability
+// with no controls) yields a non-nil empty value. Effort names canonicalize to
+// supported levels; toggle and an explicit "none" effort both mark zero
+// allowed, a positive budget.max maps to Max with invalid budget values
+// diagnosed and ignored, and Min always stays 0.
+func normalizeCapabilityReasoning(r rawCapabilityReasoning, modelID string) (*pluginapi.ThinkingSupport, []string) {
+	t := &pluginapi.ThinkingSupport{}
+	if !r.Supported {
+		return t, nil
+	}
+	t.Levels = thinking.SupportedLevels(&pluginapi.ThinkingSupport{Levels: r.Effort})
+	if r.Toggle {
+		t.ZeroAllowed = true
+	}
+	for _, l := range t.Levels {
+		if l == "none" {
+			t.ZeroAllowed = true
+			break
+		}
+	}
+	budgetMax, warns := capabilityBudgetMax(r.Budget, modelID)
+	if budgetMax > 0 {
+		t.Max = budgetMax
+	}
+	return t, warns
+}
+
+// capabilityBudgetMax decodes budget.max tolerantly. A malformed budget or an
+// invalid max is diagnosed and ignored so the rest of the reasoning metadata
+// still applies.
+func capabilityBudgetMax(raw json.RawMessage, modelID string) (int, []string) {
+	b := bytes.TrimSpace(raw)
+	if len(b) == 0 || string(b) == "null" {
+		return 0, nil
+	}
+	var budget struct {
+		Max json.RawMessage `json:"max"`
+	}
+	if err := json.Unmarshal(b, &budget); err != nil {
+		return 0, []string{fmt.Sprintf("model %q: ignoring malformed capabilities.reasoning.budget metadata", modelID)}
+	}
+	m := bytes.TrimSpace(budget.Max)
+	if len(m) == 0 || string(m) == "null" {
+		return 0, nil
+	}
+	var v any
+	if err := json.Unmarshal(m, &v); err != nil {
+		return 0, []string{fmt.Sprintf("model %q: ignoring invalid capabilities.reasoning.budget.max", modelID)}
+	}
+	n, ok := positiveInt(v)
+	if !ok || n > int64(^uint(0)>>1) {
+		return 0, []string{fmt.Sprintf("model %q: ignoring invalid capabilities.reasoning.budget.max", modelID)}
+	}
+	return int(n), nil
+}
+
+// normalizeThinking converts the decoded legacy top-level raw thinking object
+// into its pluginapi form; absent objects yield nil, partial ones a partial
+// struct.
 func normalizeThinking(rt *rawThinking) *pluginapi.ThinkingSupport {
 	if rt == nil {
 		return nil

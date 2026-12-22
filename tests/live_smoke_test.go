@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -850,4 +851,60 @@ func TestLiveEdgeCases(t *testing.T) {
 		}
 		t.Logf("Claude tool result image successfully accepted and routed to Chat Completions")
 	})
+}
+
+// TestLiveCatalogReasoningLevels checks that per-model reasoning capabilities
+// from the live OpenCode Go catalog reach CPA's Codex client model list instead
+// of the generic fallback ladder.
+func TestLiveCatalogReasoningLevels(t *testing.T) {
+	client := &http.Client{Timeout: 30 * time.Second}
+	req, err := http.NewRequest(http.MethodGet, cpaHost+"/v1/models?client_version=pi", nil)
+	if err != nil {
+		t.Fatalf("build request: %v", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+cpaKey)
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("request failed: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		t.Fatalf("expected HTTP 200, got %d: %s", resp.StatusCode, string(body))
+	}
+	var payload struct {
+		Models []struct {
+			Slug                     string `json:"slug"`
+			SupportedReasoningLevels []struct {
+				Effort string `json:"effort"`
+			} `json:"supported_reasoning_levels"`
+		} `json:"models"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		t.Fatalf("decode JSON: %v", err)
+	}
+	levelsBySlug := make(map[string][]string, len(payload.Models))
+	for _, m := range payload.Models {
+		levels := make([]string, 0, len(m.SupportedReasoningLevels))
+		for _, l := range m.SupportedReasoningLevels {
+			levels = append(levels, l.Effort)
+		}
+		levelsBySlug[m.Slug] = levels
+	}
+	for _, tc := range []struct {
+		model string
+		want  []string
+	}{
+		{"kimi-k3", []string{"max"}},
+		{"deepseek-v4-pro", []string{"high", "max"}},
+	} {
+		id := modelID(tc.model)
+		got, ok := levelsBySlug[id]
+		if !ok {
+			t.Fatalf("%s not listed in Codex client catalog", id)
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Fatalf("%s reasoning levels = %v, want %v", id, got, tc.want)
+		}
+	}
 }

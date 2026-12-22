@@ -1,19 +1,17 @@
 // Package thinking maps reasoning budgets to canonical effort levels that a
-// target model actually supports, so reasoning controls are never silently
-// lost (FR-005). Conversion core follows the pinned SDK v8.0.0 host tables
+// target model actually supports (FR-005), clamping derived levels to declared
+// capabilities and omitting controls when the model declares no reasoning.
+// Conversion core follows the pinned SDK v8.0.0 host tables
 // (internal/thinking/convert.go): budget↔level is a fixed threshold mapping,
 // never proportional interpolation; the capability-aware layer then clamps
 // the derived standard level to the model's supported set.
 package thinking
 
 import (
-	"fmt"
 	"slices"
 	"strings"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
-
-	"opencode-go-cliproxyapi/internal/errclass"
 )
 
 // CanonicalLevels is the ordered effort space, weakest to strongest.
@@ -56,18 +54,26 @@ func budgetToLevel(budget int64) string {
 // nearest supported level by index distance in CanonicalLevels order,
 // preferring the weaker level on ties (mirrors SDK validate.go clampLevel).
 //
-// Domain contract: level is always canonical — a budgetToLevel result or
-// the literal "medium" — and supported holds only CanonicalLevels members
-// and is never empty (it is always a SupportedLevels output), so every
-// index lookup below hits.
+// Domain contract: level is always canonical — a budgetToLevel result or a
+// canonical effort name. supported may be empty for a no-reasoning model; the
+// empty guard returns "" so callers never index into an empty set.
 func clampToSupported(level string, supported []string) string {
+	if len(supported) == 0 {
+		return ""
+	}
 	if slices.Contains(supported, level) {
 		return level
 	}
 	pos := slices.Index(CanonicalLevels, level)
+	if pos < 0 {
+		return supported[0]
+	}
 	bestIdx, bestDist := -1, len(CanonicalLevels)+1
 	for _, s := range supported {
 		idx := slices.Index(CanonicalLevels, s)
+		if idx < 0 {
+			continue
+		}
 		dist := pos - idx
 		if dist < 0 {
 			dist = -dist
@@ -76,79 +82,135 @@ func clampToSupported(level string, supported []string) string {
 			bestIdx, bestDist = idx, dist
 		}
 	}
+	if bestIdx < 0 {
+		return supported[0]
+	}
 	return CanonicalLevels[bestIdx]
+}
+
+// hasBudgetControls reports whether ts carries any budget or toggle control
+// beyond a bare level list.
+func hasBudgetControls(ts *pluginapi.ThinkingSupport) bool {
+	return ts != nil && (ts.Min != 0 || ts.Max != 0 || ts.ZeroAllowed || ts.DynamicAllowed)
+}
+
+// effectiveLevels returns the mapping ladder used for a capability: the
+// canonical declared Levels, the default low/medium/high ladder when the model
+// declares budget/toggle capability without discrete levels, or nil when the
+// model declares no reasoning capability at all. nil ts is unknown/legacy and
+// keeps the default ladder.
+func effectiveLevels(ts *pluginapi.ThinkingSupport) []string {
+	if ts == nil {
+		return defaultLevels()
+	}
+	if levels := SupportedLevels(ts); len(levels) > 0 {
+		return levels
+	}
+	if hasBudgetControls(ts) {
+		return defaultLevels()
+	}
+	return nil
+}
+
+// HasReasoningCapability reports whether the model can represent any enabled
+// reasoning effort. nil ts is unknown/legacy and retains the default ladder; a
+// non-nil capability with empty canonical Levels and no budget/toggle fields is
+// a no-reasoning model.
+func HasReasoningCapability(ts *pluginapi.ThinkingSupport) bool {
+	return len(effectiveLevels(ts)) > 0
+}
+
+func isCanonicalLevel(level string) bool {
+	return slices.Contains(CanonicalLevels, level)
 }
 
 // EffortFromBudget converts an Anthropic-style thinking budget into the best
 // matching effort level for ts (FR-005).
 //
-//   - The model's declared Levels are filtered to canonical members and
-//     reordered canonically; if nothing survives, {"low","medium","high"} is
-//     assumed so an unknown or nil capability still yields a usable mapping.
-//   - budget <= 0 (reasoning off): ZeroAllowed with "none" supported → "none";
-//     otherwise DynamicAllowed → "auto" (targets clamp); otherwise lowest.
+//   - nil ts is an unknown/legacy model: the default low/medium/high ladder
+//     applies. A non-nil ts with canonical Levels uses those; one with only
+//     budget/toggle capability (Min/Max/ZeroAllowed/DynamicAllowed) uses the
+//     same default ladder; a non-nil capability with no levels and no
+//     capability fields has no reasoning and yields "" for every budget.
+//   - budget == -1 with DynamicAllowed returns the "auto" sentinel.
+//   - budget <= 0 (reasoning off) returns "none" for reasoning-capable models
+//     rather than the lowest level or auto. Callers treat "none" as off and
+//     omit reasoning controls; no-reasoning models still yield "".
 //   - budget > 0: derive the standard level via the host threshold table
 //     (budgetToLevel), then clamp it to the nearest supported level — index
-//     distance in CanonicalLevels order, weaker side wins ties. E.g.
-//     budget 8192 derives "medium"; against Levels {low,high} the distances
-//     are equal, so the weaker "low" is returned.
-//
-// The result is always a member of the supported set, except "auto".
+//     distance in CanonicalLevels order, weaker side wins ties. E.g. budget
+//     8192 derives "medium"; against Levels {low,high} the distances are
+//     equal, so the weaker "low" is returned.
 func EffortFromBudget(budget int64, ts *pluginapi.ThinkingSupport) string {
-	supported := SupportedLevels(ts)
+	if !HasReasoningCapability(ts) {
+		return ""
+	}
 	if budget <= 0 {
-		if ts != nil && ts.ZeroAllowed && slices.Contains(supported, "none") {
-			return "none"
-		}
-		if ts != nil && ts.DynamicAllowed {
+		if budget == -1 && ts != nil && ts.DynamicAllowed {
 			return "auto"
 		}
-		return supported[0]
+		return "none"
 	}
-	return clampToSupported(budgetToLevel(budget), supported)
+	return clampToSupported(budgetToLevel(budget), effectiveLevels(ts))
 }
 
 // BudgetFromEffort maps a client-declared effort level to an Anthropic-style
 // budget_tokens value for models whose upstream protocol takes budgets
 // (FR-005), using the host levelToBudgetMap exact values (SDK
-// internal/thinking/convert.go @ v8.0.0) instead of interpolation. ok is
-// false when the effort cannot be represented for ts so callers raise an
-// explicit unsupported-class error instead of silently dropping the control.
+// internal/thinking/convert.go @ v8.0.0) instead of interpolation. ok is false
+// when the effort is unknown or the model has no reasoning capability; callers
+// omit reasoning controls in that case rather than raising a local rejection.
 //
-// Sentinels: "auto" yields the -1 dynamic sentinel when DynamicAllowed, else
-// falls back to the supported level nearest "medium"; "none"/"minimal" yield
-// their table values when ZeroAllowed, else the weakest supported level.
+// Sentinels: "none" always yields (0, true) and bypasses the Min clamp, so an
+// explicit off request never becomes enabled thinking. "auto" yields the -1
+// dynamic sentinel when DynamicAllowed, otherwise it resolves "medium" against
+// the supported/default ladder. "minimal" yields its table value when
+// ZeroAllowed is true, otherwise it clamps to the nearest supported level; a
+// budget-only or toggle-only capability with no Levels maps minimal directly.
 //
-// Divergence from the host: the host returns table values as-is, we clamp
-// into [Min,Max] because our callers forward the budget directly to upstream
-// providers whose declared bounds are authoritative — except the off state:
-// when "none" resolves under ZeroAllowed its zero budget bypasses the Min
-// clamp, since clamping it up would silently re-enable thinking against an
-// explicit client opt-out (callers treat budget <= 0 as reasoning-off).
+// Levels resolve to their exact table values clamped into [Min,Max]: a level
+// declared in Levels uses it directly, an undeclared canonical level clamps to
+// the nearest supported level (canonical index distance, weaker side wins
+// ties), and a budget-only/toggle capability with no Levels maps canonical
+// levels directly through the table. Unknown non-canonical levels yield
+// (0, false).
 func BudgetFromEffort(effort string, ts *pluginapi.ThinkingSupport) (int64, bool) {
 	effort = strings.ToLower(strings.TrimSpace(effort))
 	if effort == "" {
 		return 0, false
 	}
-	supported := SupportedLevels(ts)
-	switch {
-	case effort == "auto":
+	if effort == "none" {
+		return 0, true
+	}
+	if !HasReasoningCapability(ts) {
+		return 0, false
+	}
+	if effort == "auto" {
 		if ts != nil && ts.DynamicAllowed {
 			return -1, true
 		}
-		effort = clampToSupported("medium", supported)
-	case effort == "none" || effort == "minimal":
-		if ts == nil || !ts.ZeroAllowed {
-			effort = supported[0] // off-state unrepresentable: weakest enabled level
-		} else if effort == "none" {
-			return 0, true // off-state sentinel: never clamped up to Min
-		}
-	default:
-		if !slices.Contains(supported, effort) {
-			return 0, false
-		}
+		effort = "medium"
 	}
-	budget := levelBudgetTable[effort]
+	if !isCanonicalLevel(effort) {
+		return 0, false
+	}
+	target := effort
+	clamp := true
+	switch {
+	case ts != nil && len(SupportedLevels(ts)) == 0:
+		// Budget-only or toggle-only capability maps canonical levels
+		// directly through the table.
+		clamp = false
+	case effort == "minimal" && ts != nil && ts.ZeroAllowed:
+		clamp = false
+	}
+	if clamp {
+		target = clampToSupported(effort, effectiveLevels(ts))
+	}
+	budget, ok := levelBudgetTable[target]
+	if !ok {
+		return 0, false
+	}
 	if ts != nil {
 		if ts.Min > 0 && budget < int64(ts.Min) {
 			budget = int64(ts.Min)
@@ -160,38 +222,10 @@ func BudgetFromEffort(effort string, ts *pluginapi.ThinkingSupport) (int64, bool
 	return budget, true
 }
 
-// ValidateEffort is the shared reject kernel for client-declared efforts
-// (FR-005): nil when the value is representable for ts, otherwise a
-// ClassUnsupported error quoting the value exactly as the client declared
-// it. Canonical declared levels are admitted via SupportedLevels; the
-// non-canonical sentinels are capability-aware, matching BudgetFromEffort:
-// "auto" only under DynamicAllowed (declared Levels never admit it — they
-// are canon-filtered) and "none" under ZeroAllowed or explicit declaration.
-func ValidateEffort(effort string, ts *pluginapi.ThinkingSupport) *errclass.Error {
-	e := strings.ToLower(strings.TrimSpace(effort))
-	supported := SupportedLevels(ts)
-	switch {
-	case e == "auto":
-		if ts != nil && ts.DynamicAllowed {
-			return nil
-		}
-	case e == "none":
-		if (ts != nil && ts.ZeroAllowed) || slices.Contains(supported, "none") {
-			return nil
-		}
-	default:
-		if slices.Contains(supported, e) {
-			return nil
-		}
-	}
-	return &errclass.Error{
-		Class:   errclass.ClassUnsupported,
-		Message: fmt.Sprintf("reasoning_effort %q is not supported for this model", effort),
-	}
-}
-
 // SupportedLevels filters ts.Levels to canonical members in CanonicalLevels
-// order, falling back to {"low","medium","high"} when empty or unset.
+// order. nil ts is an unknown/legacy model and returns the default
+// low/medium/high ladder; a non-nil ts returns its canonical levels, which may
+// be empty when the model declares no discrete levels.
 func SupportedLevels(ts *pluginapi.ThinkingSupport) []string {
 	if ts == nil {
 		return defaultLevels()
@@ -204,9 +238,6 @@ func SupportedLevels(ts *pluginapi.ThinkingSupport) []string {
 				break
 			}
 		}
-	}
-	if len(out) == 0 {
-		return defaultLevels()
 	}
 	return out
 }

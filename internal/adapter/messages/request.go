@@ -306,23 +306,24 @@ func (b *msgBuilder) flush() {
 
 // finalize assembles the shared envelope fields, resolves the client
 // reasoning effort to a thinking budget via the model's declared
-// capability (FR-005: unsupported levels are rejected explicitly, never
-// dropped), and encodes the request.
+// capability (FR-005), and encodes the request. An effort the model cannot
+// represent is omitted rather than rejected locally.
 func finalize(req *messagesRequest, system []string, effort string, ts *pluginapi.ThinkingSupport) ([]byte, *errclass.Error) {
 	req.System = systemField(system)
 	if req.Messages == nil {
 		req.Messages = []anthropicMessage{}
 	}
 	if effort != "" {
-		budget, _ := thinking.BudgetFromEffort(effort, ts)
-		applyThinking(req, budget)
+		if budget, ok := thinking.BudgetFromEffort(effort, ts); ok {
+			applyThinking(req, budget)
+		}
 	}
 	b, _ := json.Marshal(req) // only marshallable composed types; cannot fail
 	return b, nil
 }
 
 // applyThinking maps a resolved budget onto the Messages thinking field.
-// budget == 0 means reasoning off (ZeroAllowed): no thinking block, and
+// budget == 0 means reasoning off: no thinking block, and
 // sampling controls stay intact. budget < 0 is the dynamic "auto"
 // sentinel; Anthropic has no dynamic budget field — an adaptive mode
 // would need a catalog-declared capability signal, which does not exist

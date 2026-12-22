@@ -629,6 +629,15 @@ func TestResponsesEffortMapping(t *testing.T) {
 	if got := effort(build(nil, `{"type":"enabled","budget_tokens":70000}`)); got != "high" {
 		t.Errorf("nil ts ladder top = %v, want high", got)
 	}
+	// Zero budget never enables thinking: with none undeclared on the target
+	// it is omitted rather than forwarded or clamped.
+	if got := effort(build(nil, `{"type":"enabled","budget_tokens":0}`)); got != nil {
+		t.Errorf("nil ts zero budget must omit reasoning, got %v", got)
+	}
+	// A no-reasoning capability omits reasoning for every budget.
+	if got := effort(build(&pluginapi.ThinkingSupport{}, `{"type":"enabled","budget_tokens":8192}`)); got != nil {
+		t.Errorf("no-reasoning model must omit reasoning, got %v", got)
+	}
 	// ZeroAllowed with "none" declared resolves to "none", which now
 	// forwards verbatim like the CC-upstream leg (no silent upstream
 	// default re-enabling reasoning).
@@ -888,7 +897,8 @@ func TestFromChatCompletionsImageInToolContentRejected(t *testing.T) {
 }
 
 // reasoning_effort passes through normalized without local validation:
-// unlisted levels forward as-is; upstream is the sole authority.
+// levels forward as-is for reasoning-capable models; upstream is the sole
+// authority.
 func TestFromChatCompletionsEffortCapability(t *testing.T) {
 	body := []byte(`{"messages":[],"reasoning_effort":" XHIGH "}`)
 	m := decodeReq(t, mustBuild(t, "m", "openai", body, nil))
@@ -903,14 +913,15 @@ func TestFromChatCompletionsEffortCapability(t *testing.T) {
 	}
 }
 
-// Only the dynamic "auto" sentinel omits reasoning; every other effort
-// (including "none") forwards normalized without local validation.
+// The Responses target omits the dynamic "auto" sentinel, any undeclared
+// "none", and every effort for a no-reasoning model; other levels forward
+// normalized without local validation.
 func TestFromChatCompletionsEffortSentinelsOmitted(t *testing.T) {
 	ts := &pluginapi.ThinkingSupport{ZeroAllowed: true, DynamicAllowed: true}
 	m := decodeReq(t, mustBuild(t, "m", "openai",
 		[]byte(`{"messages":[],"reasoning_effort":"none"}`), ts))
-	if r, ok := m["reasoning"].(map[string]any); !ok || r["effort"] != "none" {
-		t.Fatalf("none must forward: %v", m["reasoning"])
+	if _, has := m["reasoning"]; has {
+		t.Fatalf("undeclared none must omit reasoning: %v", m["reasoning"])
 	}
 
 	m = decodeReq(t, mustBuild(t, "m", "openai",
@@ -925,13 +936,16 @@ func TestFromChatCompletionsEffortSentinelsOmitted(t *testing.T) {
 	if r := m["reasoning"].(map[string]any); r["effort"] != "high" {
 		t.Fatalf("high effort = %v, want forwarded", r)
 	}
+
+	empty := decodeReq(t, mustBuild(t, "m", "openai",
+		[]byte(`{"messages":[],"reasoning_effort":"high"}`), &pluginapi.ThinkingSupport{}))
+	if _, has := empty["reasoning"]; has {
+		t.Fatalf("no-reasoning model must omit reasoning: %v", empty["reasoning"])
+	}
 }
 
-// A validated effort "none" forwards verbatim when the model declares it
-// (either via ZeroAllowed+Levels or Levels alone), matching the CC-upstream
-// leg which forwards the identical validated value as-is (FR-005
-// no-silent-loss). The undeclared case stays pinned by
-// TestFromChatCompletionsEffortSentinelsOmitted.
+// A declared effort "none" forwards normalized from the Chat source; the
+// undeclared case is pinned by TestFromChatCompletionsEffortSentinelsOmitted.
 func TestFromChatCompletions_ReasoningEffortPassthroughWithoutValidation(t *testing.T) {
 	body := []byte(`{"messages":[],"reasoning_effort":"xhigh"}`)
 	out, eErr := BuildRequest("gpt-5", "openai", []byte(body), nil)

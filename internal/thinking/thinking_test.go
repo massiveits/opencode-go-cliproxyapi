@@ -4,8 +4,6 @@ import (
 	"testing"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
-
-	"opencode-go-cliproxyapi/internal/errclass"
 )
 
 func TestCanonicalLevelsOrder(t *testing.T) {
@@ -27,8 +25,8 @@ func TestSupportedLevelsFilterAndOrder(t *testing.T) {
 		want []string
 	}{
 		{"nil ts", nil, []string{"low", "medium", "high"}},
-		{"empty levels", &pluginapi.ThinkingSupport{}, []string{"low", "medium", "high"}},
-		{"all non-canonical", &pluginapi.ThinkingSupport{Levels: []string{"turbo", "mega"}}, []string{"low", "medium", "high"}},
+		{"empty levels", &pluginapi.ThinkingSupport{}, []string{}},
+		{"all non-canonical", &pluginapi.ThinkingSupport{Levels: []string{"turbo", "mega"}}, []string{}},
 		{
 			"reordered to canonical",
 			&pluginapi.ThinkingSupport{Levels: []string{"xhigh", "bogus", " none ", "NONE", "Minimal"}},
@@ -57,18 +55,47 @@ func TestEffortFromBudgetDisabledBudget(t *testing.T) {
 		ts   *pluginapi.ThinkingSupport
 		want string
 	}{
-		{"nil ts zero budget", 0, nil, "low"},
-		{"nil ts negative budget", -1, nil, "low"},
+		{"nil ts zero budget returns none", 0, nil, "none"},
+		{"nil ts negative budget returns none", -1, nil, "none"},
 		{"zero allowed with none", 0,
 			&pluginapi.ThinkingSupport{ZeroAllowed: true, Levels: []string{"none", "low", "high"}}, "none"},
-		{"zero allowed without none falls to dynamic", 0,
-			&pluginapi.ThinkingSupport{ZeroAllowed: true, DynamicAllowed: true, Levels: []string{"low", "high"}}, "auto"},
-		{"zero allowed without none and no dynamic takes lowest", 0,
-			&pluginapi.ThinkingSupport{ZeroAllowed: true, Levels: []string{"low", "medium"}}, "low"},
-		{"dynamic allowed returns auto regardless of list", -1,
+		{"zero allowed without none returns none", 0,
+			&pluginapi.ThinkingSupport{ZeroAllowed: true, DynamicAllowed: true, Levels: []string{"low", "high"}}, "none"},
+		{"zero allowed without none and no dynamic returns none", 0,
+			&pluginapi.ThinkingSupport{ZeroAllowed: true, Levels: []string{"low", "medium"}}, "none"},
+		{"dynamic allowed returns auto for sentinel budget", -1,
 			&pluginapi.ThinkingSupport{DynamicAllowed: true}, "auto"},
-		{"neither flag takes lowest", 0,
-			&pluginapi.ThinkingSupport{Levels: []string{"medium", "high"}}, "medium"},
+		{"neither flag returns none", 0,
+			&pluginapi.ThinkingSupport{Levels: []string{"medium", "high"}}, "none"},
+		{"no-reasoning empty omits for zero budget", 0,
+			&pluginapi.ThinkingSupport{}, ""},
+		{"no-reasoning empty omits for positive budget", 4096,
+			&pluginapi.ThinkingSupport{}, ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := EffortFromBudget(c.b, c.ts); got != c.want {
+				t.Errorf("EffortFromBudget(%d, %+v) = %q, want %q", c.b, c.ts, got, c.want)
+			}
+		})
+	}
+}
+
+// TestEffortFromBudgetBudgetOnlyCapability pins the fallback ladder for a
+// capability that declares budget/toggle fields without discrete levels.
+func TestEffortFromBudgetBudgetOnlyCapability(t *testing.T) {
+	budgetOnly := &pluginapi.ThinkingSupport{Max: 262144}
+	toggleOnly := &pluginapi.ThinkingSupport{ZeroAllowed: true}
+	cases := []struct {
+		name string
+		b    int64
+		ts   *pluginapi.ThinkingSupport
+		want string
+	}{
+		{"budget-only positive uses default ladder", 8192, budgetOnly, "medium"},
+		{"budget-only off budget returns none", 0, budgetOnly, "none"},
+		{"toggle-only positive uses default ladder", 24576, toggleOnly, "high"},
+		{"toggle-only off budget returns none", 0, toggleOnly, "none"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -180,15 +207,36 @@ func TestBudgetFromEffort(t *testing.T) {
 		{"none with zero allowed", " None ", &pluginapi.ThinkingSupport{ZeroAllowed: true}, 0, true},
 		{"none with zero allowed ignores Min", "none",
 			&pluginapi.ThinkingSupport{ZeroAllowed: true, Min: 2048}, 0, true},
+		{"none always off even without zero allowed", "none",
+			&pluginapi.ThinkingSupport{Levels: []string{"low", "high"}}, 0, true},
+		{"none always off for nil capability", "none", nil, 0, true},
+		{"none always off for no-reasoning empty", "none",
+			&pluginapi.ThinkingSupport{}, 0, true},
 		{"minimal with zero allowed keeps table value", "minimal",
 			&pluginapi.ThinkingSupport{ZeroAllowed: true}, 512, true},
-		{"none without zero takes weakest enabled", "none",
-			&pluginapi.ThinkingSupport{Levels: []string{"low", "high"}}, 1024, true},
-		{"minimal without zero takes weakest enabled", "minimal",
+		{"minimal with zero allowed and other levels uses table value", "minimal",
+			&pluginapi.ThinkingSupport{ZeroAllowed: true, Levels: []string{"low", "high"}}, 512, true},
+		{"minimal without zero clamps to nearest supported", "minimal",
 			&pluginapi.ThinkingSupport{ZeroAllowed: false, Levels: []string{"low", "high"}}, 1024, true},
 		{"unknown effort rejected", "bogus", nil, 0, false},
-		{"effort outside supported rejected", "high", &pluginapi.ThinkingSupport{Levels: []string{"low"}}, 0, false},
+		{"canonical outside levels clamps to nearest", "high",
+			&pluginapi.ThinkingSupport{Levels: []string{"low"}}, 1024, true},
+		{"canonical max clamps to nearest supported", "max",
+			&pluginapi.ThinkingSupport{Levels: []string{"low", "high"}}, 24576, true},
+		{"unknown noncanonical rejected for capable model", "turbo", nil, 0, false},
 		{"empty effort rejected", "", nil, 0, false},
+		{"no-reasoning empty rejects enabled efforts", "high",
+			&pluginapi.ThinkingSupport{}, 0, false},
+		{"no-reasoning empty rejects auto", "auto",
+			&pluginapi.ThinkingSupport{}, 0, false},
+		{"budget-only model maps canonical through table", "high",
+			&pluginapi.ThinkingSupport{Max: 262144}, 24576, true},
+		{"budget-only model clamps table to Max", "max",
+			&pluginapi.ThinkingSupport{Max: 100000}, 100000, true},
+		{"toggle-only model maps canonical through table", "high",
+			&pluginapi.ThinkingSupport{ZeroAllowed: true}, 24576, true},
+		{"budget-only model maps minimal directly", "minimal",
+			&pluginapi.ThinkingSupport{Max: 262144}, 512, true},
 		{"exact table value low", "low", nil, 1024, true},
 		{"exact table value high", "high", nil, 24576, true},
 		{"exact table value xhigh", " XHigh ",
@@ -216,7 +264,8 @@ func TestBudgetFromEffort(t *testing.T) {
 }
 
 // TestEffortNeverOutsideSupported sweeps budgets against varied capabilities
-// asserting every result is a supported level or the "auto" sentinel (FR-005).
+// asserting every positive-budget result is a supported level and off budgets
+// resolve to none (or the auto sentinel when dynamic is declared).
 func TestEffortNeverOutsideSupported(t *testing.T) {
 	capabilities := []*pluginapi.ThinkingSupport{
 		nil,
@@ -228,6 +277,18 @@ func TestEffortNeverOutsideSupported(t *testing.T) {
 		{Levels: []string{"warp", "turbo"}},
 		{Max: 0, ZeroAllowed: true, DynamicAllowed: true},
 	}
+	effective := func(ts *pluginapi.ThinkingSupport) []string {
+		if ts == nil {
+			return SupportedLevels(nil)
+		}
+		if levels := SupportedLevels(ts); len(levels) > 0 {
+			return levels
+		}
+		if ts.Min != 0 || ts.Max != 0 || ts.ZeroAllowed || ts.DynamicAllowed {
+			return []string{"low", "medium", "high"}
+		}
+		return nil
+	}
 	isSupported := func(levels []string, level string) bool {
 		for _, l := range levels {
 			if l == level {
@@ -237,10 +298,25 @@ func TestEffortNeverOutsideSupported(t *testing.T) {
 		return false
 	}
 	for _, ts := range capabilities {
-		supported := SupportedLevels(ts)
+		supported := effective(ts)
 		for b := int64(-100); b <= 150000; b += 997 {
 			got := EffortFromBudget(b, ts)
+			if got == "" {
+				if len(supported) != 0 {
+					t.Fatalf("budget %d with %+v produced empty result, want one of %v", b, ts, supported)
+				}
+				continue
+			}
 			if got == "auto" {
+				if b != -1 || ts == nil || !ts.DynamicAllowed {
+					t.Fatalf("budget %d with %+v produced unexpected auto", b, ts)
+				}
+				continue
+			}
+			if got == "none" {
+				if b > 0 {
+					t.Fatalf("positive budget %d with %+v produced none", b, ts)
+				}
 				continue
 			}
 			if !isSupported(supported, got) {
@@ -265,51 +341,6 @@ func TestBudgetFromEffortRoundTrip(t *testing.T) {
 		if got := EffortFromBudget(budget, ts); got != level {
 			t.Errorf("round trip %q → %d → %q", level, budget, got)
 		}
-	}
-}
-
-// F10 pin: ValidateEffort is the one shared reject kernel — the exact
-// semantics (and message shape) previously duplicated in both adapters'
-// request normalizers, wrapped here through a single table.
-func TestValidateEffort(t *testing.T) {
-	cases := []struct {
-		name    string
-		effort  string
-		ts      *pluginapi.ThinkingSupport
-		wantMsg string // "" → nil error expected
-	}{
-		{"nil ts default ladder admits high", "high", nil, ""},
-		{"case and space normalized", "  HIGH ", nil, ""},
-		{"default ladder rejects xhigh naming the raw value", " XHigh ", nil,
-			`reasoning_effort " XHigh " is not supported for this model`},
-		{"declared level admitted", "xhigh", &pluginapi.ThinkingSupport{Levels: []string{"low", "high", "xhigh"}}, ""},
-		{"auto rejected unless declared", "auto", nil,
-			`reasoning_effort "auto" is not supported for this model`},
-		{"auto never admissible: non-canonical levels are filtered", "auto",
-			&pluginapi.ThinkingSupport{Levels: []string{"low", "auto"}},
-			`reasoning_effort "auto" is not supported for this model`},
-		{"none rejected unless declared", "none", nil,
-			`reasoning_effort "none" is not supported for this model`},
-		{"none admitted when declared", "none", &pluginapi.ThinkingSupport{Levels: []string{"none", "low"}}, ""},
-		{"none admitted under ZeroAllowed without declaration", "none",
-			&pluginapi.ThinkingSupport{ZeroAllowed: true}, ""},
-		{"auto admitted under DynamicAllowed", "auto", &pluginapi.ThinkingSupport{DynamicAllowed: true}, ""},
-		{"empty is unsupported", "", nil,
-			`reasoning_effort "" is not supported for this model`},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			eErr := ValidateEffort(tc.effort, tc.ts)
-			if tc.wantMsg == "" {
-				if eErr != nil {
-					t.Fatalf("want nil, got %+v", eErr)
-				}
-				return
-			}
-			if eErr == nil || eErr.Class != errclass.ClassUnsupported || eErr.Message != tc.wantMsg {
-				t.Fatalf("err = %+v, want ClassUnsupported %q", eErr, tc.wantMsg)
-			}
-		})
 	}
 }
 
@@ -349,5 +380,8 @@ func TestClampToSupportedNearestMatch(t *testing.T) {
 	}
 	if got := clampToSupported("medium", []string{"low", "high"}); got != "low" {
 		t.Fatalf("tie = %q, want weaker low", got)
+	}
+	if got := clampToSupported("medium", nil); got != "" {
+		t.Fatalf("empty supported = %q, want empty", got)
 	}
 }
