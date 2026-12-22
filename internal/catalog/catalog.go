@@ -429,11 +429,9 @@ type modelMetadata struct {
 
 // nativeMetadata resolves limits and modalities. A valid nested native value
 // (limit.context/output, modalities.input/output) takes precedence over the
-// legacy flat fields, which remain the fallback. Modality entries are
-// normalized to coarse modality names (see normalizeModalities). Limits must
-// be positive integers; anything else is ignored with a diagnostic. Only
-// these fields are read: capability flags such as reasoning do not imply
-// effort levels.
+// legacy flat fields, which remain the fallback. Limits must be positive
+// integers; anything else is ignored with a diagnostic. Only these fields
+// are read: capability flags such as reasoning do not imply effort levels.
 func nativeMetadata(e rawModel) (modelMetadata, []string) {
 	var warns []string
 	var limit struct {
@@ -473,12 +471,9 @@ func nativeMetadata(e rawModel) (modelMetadata, []string) {
 	}, warns
 }
 
-// normalizeModalities maps MIME media types from the catalog (image/*,
-// audio/*, video/*) to the coarse modality names CPA clients expect, keeps
-// coarse tokens unchanged, and removes duplicates while preserving first-seen
-// order. Other MIME types are dropped unless no coarse token remains, in
-// which case they are kept so a declared list never becomes undeclared and
-// inherits CPA template modalities.
+// normalizeModalities maps catalog MIME types to the coarse names CPA clients
+// expect. Keeping an all-unknown list intact prevents CPA from treating it as
+// undeclared and inheriting template modalities.
 func normalizeModalities(modes []string) []string {
 	if len(modes) == 0 {
 		return nil

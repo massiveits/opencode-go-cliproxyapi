@@ -88,8 +88,7 @@ func TestNativeNestedMetadata(t *testing.T) {
 }
 
 func TestNativeMIMEModalitiesNormalized(t *testing.T) {
-	// Fixture mirrors the current OpenCode Go /models shape, which reports
-	// MIME types in modalities.input instead of coarse modality names.
+	// Fixture mirrors the OpenCode Go /models shape, which reports MIME types in modalities.input.
 	body, err := os.ReadFile("testdata/mime_modality_catalog.json")
 	if err != nil {
 		t.Fatalf("read MIME modality fixture: %v", err)
