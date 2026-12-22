@@ -155,6 +155,12 @@ func TestClaudeBudgetDerivedEffortPolicy(t *testing.T) {
 			&pluginapi.ThinkingSupport{},
 			"", "",
 		},
+		{
+			"positive low budget skips none clamp",
+			`"thinking":{"type":"enabled","budget_tokens":1024},`,
+			&pluginapi.ThinkingSupport{ZeroAllowed: true, Levels: []string{"none", "high"}},
+			"high", "high",
+		},
 	} {
 		for _, target := range claudeTargets {
 			for _, stream := range []bool{false, true} {

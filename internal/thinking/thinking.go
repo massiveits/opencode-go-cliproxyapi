@@ -53,6 +53,7 @@ func budgetToLevel(budget int64) string {
 // clampToSupported returns level unchanged when supported; otherwise the
 // nearest supported level by index distance in CanonicalLevels order,
 // preferring the weaker level on ties (mirrors SDK validate.go clampLevel).
+// An enabled level never clamps to "none"; only enabled levels are candidates.
 //
 // Domain contract: level is always canonical — a budgetToLevel result or a
 // canonical effort name. supported may be empty for a no-reasoning model; the
@@ -60,6 +61,18 @@ func budgetToLevel(budget int64) string {
 func clampToSupported(level string, supported []string) string {
 	if len(supported) == 0 {
 		return ""
+	}
+	if level != "none" {
+		enabled := make([]string, 0, len(supported))
+		for _, s := range supported {
+			if s != "none" {
+				enabled = append(enabled, s)
+			}
+		}
+		supported = enabled
+		if len(supported) == 0 {
+			return ""
+		}
 	}
 	if slices.Contains(supported, level) {
 		return level
