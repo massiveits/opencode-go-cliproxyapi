@@ -261,6 +261,19 @@ func TestChatCompletionsThinkingBudget(t *testing.T) {
 		}
 	}
 
+	// Canonical levels the model does not declare clamp to the nearest
+	// supported level instead of being dropped.
+	for _, effort := range []string{"xhigh", "max"} {
+		m, eErr := chatReqTS(t, ts, `{"messages":[{"role":"user","content":"a"}],"reasoning_effort":"`+effort+`"}`)
+		if eErr != nil {
+			t.Fatalf("%s unsupported: unexpected error: %v", effort, eErr)
+		}
+		th, ok := m["thinking"].(map[string]any)
+		if !ok || th["budget_tokens"] != float64(24576) {
+			t.Errorf("%s clamped thinking = %v, want budget 24576", effort, m["thinking"])
+		}
+	}
+
 	// nil ts defaults to low/medium/high with exact table values.
 	for effort, want := range map[string]int64{"low": 1024, "high": 24576} {
 		m, eErr := chatReq(t, `{"messages":[{"role":"user","content":"a"}],"reasoning_effort":"`+effort+`"}`)
@@ -324,6 +337,39 @@ func TestChatCompletionsThinkingNoneIgnoresMin(t *testing.T) {
 	}
 	if m["temperature"] != 0.5 || m["top_p"] != 0.9 {
 		t.Errorf("sampling controls must survive effort none: temperature=%v top_p=%v", m["temperature"], m["top_p"])
+	}
+}
+
+func TestChatCompletionsThinkingNoneDisablesWithoutZeroAllowed(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		ts   *pluginapi.ThinkingSupport
+	}{
+		{"nil capability", nil},
+		{"zero allowed false", &pluginapi.ThinkingSupport{Levels: []string{"low", "high"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, eErr := chatReqTS(t, tc.ts, `{"messages":[{"role":"user","content":"a"}],"reasoning_effort":"none","temperature":0.5}`)
+			if eErr != nil {
+				t.Fatalf("unexpected error: %v", eErr)
+			}
+			if _, ok := m["thinking"]; ok {
+				t.Errorf("effort none must not enable thinking: %v", m["thinking"])
+			}
+			if m["temperature"] != 0.5 {
+				t.Errorf("sampling controls must survive effort none: %v", m["temperature"])
+			}
+		})
+	}
+}
+
+func TestChatCompletionsNoReasoningModelOmitsThinking(t *testing.T) {
+	m, eErr := chatReqTS(t, &pluginapi.ThinkingSupport{}, `{"messages":[{"role":"user","content":"a"}],"reasoning_effort":"high","temperature":0.5}`)
+	if eErr != nil {
+		t.Fatalf("unexpected error: %v", eErr)
+	}
+	if _, ok := m["thinking"]; ok {
+		t.Errorf("no-reasoning model must omit thinking: %v", m["thinking"])
 	}
 }
 
@@ -539,15 +585,24 @@ func TestChatCompletionsEmptyArgsToolImagesDefaultSchema(t *testing.T) {
 }
 
 func TestChatCompletionsUnknownEffort(t *testing.T) {
-	// Transparent router: unlisted efforts pass through without local
-	// validation; upstream is the sole authority. Unknown levels resolve
+	// Transparent router: unknown efforts return no error and locally resolve
 	// to no thinking block rather than a descriptive rejection.
-	if _, eErr := chatReq(t, `{"messages":[{"role":"user","content":"a"}],"reasoning_effort":"maximum"}`); eErr != nil {
-		t.Fatalf("maximum: want nil (passthrough), got %+v", eErr)
+	m, eErr := chatReq(t, `{"messages":[{"role":"user","content":"a"}],"reasoning_effort":"maximum"}`)
+	if eErr != nil {
+		t.Fatalf("maximum: unexpected error: %+v", eErr)
 	}
-	// undeclared canonical levels pass through too (FR-005).
-	if _, eErr := chatReq(t, `{"messages":[{"role":"user","content":"a"}],"reasoning_effort":"max"}`); eErr != nil {
-		t.Fatalf("undeclared max: want nil (passthrough), got %+v", eErr)
+	if _, ok := m["thinking"]; ok {
+		t.Errorf("unknown effort must not enable thinking: %v", m["thinking"])
+	}
+	// Undeclared canonical levels clamp to the default ladder instead of
+	// being dropped: max clamps to high.
+	m, eErr = chatReq(t, `{"messages":[{"role":"user","content":"a"}],"reasoning_effort":"max"}`)
+	if eErr != nil {
+		t.Fatalf("max: want nil (passthrough), got %+v", eErr)
+	}
+	th, ok := m["thinking"].(map[string]any)
+	if !ok || th["budget_tokens"] != float64(24576) {
+		t.Errorf("max clamped thinking = %v, want budget 24576", m["thinking"])
 	}
 }
 

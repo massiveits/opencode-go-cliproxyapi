@@ -199,7 +199,9 @@ func claudeToChat(upstreamModel string, body []byte, ts *pluginapi.ThinkingSuppo
 		// as-is, matching the Responses-source leg.
 		out.ReasoningEffort = effort
 	} else if shared.ThinkingEnabled(src.Thinking) {
-		out.ReasoningEffort = thinking.EffortFromBudget(src.Thinking.BudgetTokens, ts)
+		if effort := thinking.EffortFromBudget(src.Thinking.BudgetTokens, ts); effort != "" {
+			out.ReasoningEffort = effort
+		}
 	}
 	applyToolChoiceCC(out, src.ToolChoiceKind, src.ToolChoiceName)
 	if src.System != "" {

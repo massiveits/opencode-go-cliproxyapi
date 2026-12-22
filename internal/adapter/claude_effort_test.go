@@ -22,12 +22,12 @@ var claudeTargets = []claudeTarget{
 	{"responses", responses.BuildRequest},
 }
 
-// forwardedEffort returns the effort a target request carries, or "" when
-// the field is absent.
-func forwardedEffort(t *testing.T, target string, out []byte) string {
+// forwardedEffort returns the effort a target request carries and whether the
+// field is present. An absent field returns "", false.
+func forwardedEffort(t *testing.T, target string, out []byte) (string, bool) {
 	t.Helper()
 	var body struct {
-		ReasoningEffort string `json:"reasoning_effort"`
+		ReasoningEffort *string `json:"reasoning_effort"`
 		Reasoning       *struct {
 			Effort string `json:"effort"`
 		} `json:"reasoning"`
@@ -37,11 +37,14 @@ func forwardedEffort(t *testing.T, target string, out []byte) string {
 	}
 	if target == "responses" {
 		if body.Reasoning == nil {
-			return ""
+			return "", false
 		}
-		return body.Reasoning.Effort
+		return body.Reasoning.Effort, true
 	}
-	return body.ReasoningEffort
+	if body.ReasoningEffort == nil {
+		return "", false
+	}
+	return *body.ReasoningEffort, true
 }
 
 func TestClaudeExplicitEffortAcrossTargets(t *testing.T) {
@@ -66,8 +69,8 @@ func TestClaudeExplicitEffortAcrossTargets(t *testing.T) {
 							t.Fatal(err)
 						}
 						want := map[string]string{"high": "high", "max": "max", " HIGH ": "high"}[effort]
-						if got := forwardedEffort(t, target.name, out); got != want {
-							t.Fatalf("explicit effort lost or rewritten: got %q, want %q: %s", got, want, out)
+						if got, present := forwardedEffort(t, target.name, out); !present || got != want {
+							t.Fatalf("explicit effort lost or rewritten: got %q (present=%t), want %q: %s", got, present, want, out)
 						}
 					})
 				}
@@ -90,20 +93,92 @@ func TestClaudeEffortFallbacks(t *testing.T) {
 		{"none forwards as-is", `"output_config":{"effort":"none"},`, "none", "none"},
 	} {
 		for _, target := range claudeTargets {
-			t.Run(target.name+"/"+test.name, func(t *testing.T) {
-				body := fmt.Sprintf(`{"model":"lab","max_tokens":123,%s"messages":[{"role":"user","content":"hello"}]}`, test.fields)
-				out, err := target.build("lab", "claude", []byte(body), ts)
-				if err != nil {
-					t.Fatal(err)
-				}
-				want := test.wantChat
-				if target.name == "responses" {
-					want = test.wantResp
-				}
-				if got := forwardedEffort(t, target.name, out); got != want {
-					t.Fatalf("got effort %q, want %q: %s", got, want, out)
-				}
-			})
+			for _, stream := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/%s/stream=%v", target.name, test.name, stream), func(t *testing.T) {
+					body := fmt.Sprintf(`{"model":"lab","max_tokens":123,"stream":%v,%s"messages":[{"role":"user","content":"hello"}]}`, stream, test.fields)
+					out, err := target.build("lab", "claude", []byte(body), ts)
+					if err != nil {
+						t.Fatal(err)
+					}
+					want := test.wantChat
+					if target.name == "responses" {
+						want = test.wantResp
+					}
+					if got, present := forwardedEffort(t, target.name, out); present != (want != "") || got != want {
+						t.Fatalf("got effort %q (present=%t), want %q: %s", got, present, want, out)
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestClaudeBudgetDerivedEffortPolicy(t *testing.T) {
+	for _, test := range []struct {
+		name, fields       string
+		ts                 *pluginapi.ThinkingSupport
+		wantChat, wantResp string
+	}{
+		{
+			"zero budget never enables on undeclared none",
+			`"thinking":{"type":"enabled","budget_tokens":0},`,
+			&pluginapi.ThinkingSupport{ZeroAllowed: true, Levels: []string{"low", "high"}},
+			"none", "",
+		},
+		{
+			"zero budget declared none forwards",
+			`"thinking":{"type":"enabled","budget_tokens":0},`,
+			&pluginapi.ThinkingSupport{ZeroAllowed: true, Levels: []string{"none", "low", "high"}},
+			"none", "none",
+		},
+		{
+			"zero budget nil capability omits on Responses",
+			`"thinking":{"type":"enabled","budget_tokens":0},`,
+			nil,
+			"none", "",
+		},
+		{
+			"positive budget budget-only maps through default ladder",
+			`"thinking":{"type":"enabled","budget_tokens":8192},`,
+			&pluginapi.ThinkingSupport{Max: 262144},
+			"medium", "medium",
+		},
+		{
+			"positive budget toggle-only maps through default ladder",
+			`"thinking":{"type":"enabled","budget_tokens":24576},`,
+			&pluginapi.ThinkingSupport{ZeroAllowed: true},
+			"high", "high",
+		},
+		{
+			"positive budget no-reasoning model omits",
+			`"thinking":{"type":"enabled","budget_tokens":8192},`,
+			&pluginapi.ThinkingSupport{},
+			"", "",
+		},
+		{
+			"positive low budget skips none clamp",
+			`"thinking":{"type":"enabled","budget_tokens":1024},`,
+			&pluginapi.ThinkingSupport{ZeroAllowed: true, Levels: []string{"none", "high"}},
+			"high", "high",
+		},
+	} {
+		for _, target := range claudeTargets {
+			for _, stream := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/%s/stream=%v", target.name, test.name, stream), func(t *testing.T) {
+					body := fmt.Sprintf(`{"model":"lab","max_tokens":123,"stream":%v,%s"messages":[{"role":"user","content":"hello"}]}`, stream, test.fields)
+					out, err := target.build("lab", "claude", []byte(body), test.ts)
+					if err != nil {
+						t.Fatal(err)
+					}
+					want := test.wantChat
+					if target.name == "responses" {
+						want = test.wantResp
+					}
+					if got, present := forwardedEffort(t, target.name, out); present != (want != "") || got != want {
+						t.Fatalf("got effort %q (present=%t), want %q: %s", got, present, want, out)
+					}
+				})
+			}
 		}
 	}
 }

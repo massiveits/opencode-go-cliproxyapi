@@ -284,9 +284,9 @@ func contentParts(raw json.RawMessage, role string) ([]map[string]any, *errclass
 // instructions, user/assistant turns become message items (assistant
 // replaying output_text), tool_calls history becomes function_call items,
 // tool results become function_call_output items, max_tokens/
-// max_completion_tokens become max_output_tokens, and reasoning_effort is
-// capability-checked against ts and rejected descriptively when the model
-// cannot represent it (matching the reverse Responses→CC leg).
+// max_completion_tokens become max_output_tokens, and reasoning_effort goes
+// through reasoningEffortFor (auto, undeclared none, and no-reasoning models
+// omit the field).
 // tool_choice is decoded by the shared classifier and rendered into the
 // Responses wire values ("auto"/"none"/"required", flat
 // {type:function,name} for a forced tool); parallel_tool_calls passes
@@ -295,8 +295,8 @@ func contentParts(raw json.RawMessage, role string) ([]map[string]any, *errclass
 // Explicit omission policy (FR-005 "where compatible"): `stop` has no
 // Responses equivalent and is dropped, as are sampling/extras without an
 // equivalent (logprobs, frequency_penalty, presence_penalty, n, seed,
-// response_format, logit_bias) via struct selection. Tool calls and
-// reasoning controls are never dropped silently.
+// response_format, logit_bias) via struct selection. Tool calls are never
+// dropped silently.
 func fromChatCompletions(upstreamModel string, body []byte, ts *pluginapi.ThinkingSupport) ([]byte, *errclass.Error) {
 	var src shared.ChatCompletionsRequest
 	if err := json.Unmarshal(body, &src); err != nil {
@@ -320,9 +320,8 @@ func fromChatCompletions(upstreamModel string, body []byte, ts *pluginapi.Thinki
 		req.MaxOutputTokens = src.MaxCompletionTokens
 	}
 	if src.ReasoningEffort != "" {
-		norm := strings.ToLower(strings.TrimSpace(src.ReasoningEffort))
-		if norm != "auto" { // "auto" sentinel omits reasoning block (FR-005)
-			req.Reasoning = map[string]any{"effort": norm}
+		if effort, ok := reasoningEffortFor(strings.ToLower(strings.TrimSpace(src.ReasoningEffort)), ts); ok {
+			req.Reasoning = map[string]any{"effort": effort}
 		}
 	}
 
@@ -411,19 +410,19 @@ func fromChatCompletions(upstreamModel string, body []byte, ts *pluginapi.Thinki
 
 // ---- Claude Messages source --------------------------------------------
 
-// reasoningEffortFor is the single off-state policy for the Responses
-// target (FR-005), applied to an already-resolved effort value from both
-// source legs. The dynamic "auto" sentinel has no wire representation here,
-// so the reasoning field is omitted entirely (no dynamic sentinel on the
-// Responses wire). "none" forwards verbatim when the model declares it via
-// SupportedLevels — the same admission thinking.ValidateEffort applies and
-// matching the CC-upstream leg which forwards the validated value as-is;
-// when "none" is not declared there is nothing to express, so the field is
-// omitted rather than clamped to the weakest representable level. Every
-// other validated level forwards as-is.
+// reasoningEffortFor is the Responses off-state and capability policy
+// (FR-005) applied to already-resolved efforts from the Chat-source leg and
+// from budget-derived Claude thinking. Explicit Claude output_config.effort
+// forwarding bypasses this policy. The dynamic "auto" sentinel has no wire
+// representation here, so the reasoning field is omitted entirely (no dynamic
+// sentinel on the Responses wire). "none" forwards verbatim when the model
+// declares it via SupportedLevels; when "none" is not declared there is
+// nothing to express, so the field is omitted rather than clamped to the
+// weakest representable level. A model with no reasoning capability omits the
+// field; every other level forwards as-is.
 func reasoningEffortFor(effort string, ts *pluginapi.ThinkingSupport) (string, bool) {
 	switch {
-	case effort == "auto":
+	case effort == "", effort == "auto":
 		return "", false
 	case effort == "none":
 		if slices.Contains(thinking.SupportedLevels(ts), "none") {
@@ -431,6 +430,9 @@ func reasoningEffortFor(effort string, ts *pluginapi.ThinkingSupport) (string, b
 		}
 		return "", false
 	default:
+		if !thinking.HasReasoningCapability(ts) {
+			return "", false
+		}
 		return effort, true
 	}
 }

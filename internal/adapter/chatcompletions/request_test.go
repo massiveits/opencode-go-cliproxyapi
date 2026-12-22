@@ -234,15 +234,23 @@ func TestBuildRequestThinkingEffort(t *testing.T) {
 		{"nil ts small budget anchors low", nil, 1024, "low"},
 		{"nil ts mid budget anchors medium", nil, 8192, "medium"},
 		{"nil ts unknown huge budget anchors high", nil, 131072, "high"},
+		{"nil ts zero budget returns none", nil, 0, "none"},
 		{"declared xhigh tier preserved", &pluginapi.ThinkingSupport{
 			Levels: []string{"low", "medium", "high", "xhigh"}, Max: 64000,
 		}, 60000, "xhigh"},
 		{"zero allowed picks none", &pluginapi.ThinkingSupport{
 			ZeroAllowed: true, Levels: []string{"none", "low", "high"},
 		}, 0, "none"},
-		{"zero allowed without none falls to lowest", &pluginapi.ThinkingSupport{
+		{"zero allowed without none still returns none", &pluginapi.ThinkingSupport{
 			ZeroAllowed: true, Levels: []string{"low", "high"},
-		}, 0, "low"},
+		}, 0, "none"},
+		{"no-reasoning empty omits effort", &pluginapi.ThinkingSupport{}, 4096, ""},
+		{"budget-only capability maps medium", &pluginapi.ThinkingSupport{
+			Max: 262144,
+		}, 8192, "medium"},
+		{"toggle-only capability maps high", &pluginapi.ThinkingSupport{
+			ZeroAllowed: true,
+		}, 24576, "high"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -251,8 +259,14 @@ func TestBuildRequestThinkingEffort(t *testing.T) {
 				tc.budget)
 			out, eErr := BuildRequest("m", "claude", []byte(body), tc.ts)
 			m := decodeOut(t, out, eErr)
-			if m["reasoning_effort"] != tc.want {
-				t.Fatalf("reasoning_effort=%v want %q", m["reasoning_effort"], tc.want)
+			value, present := m["reasoning_effort"]
+			got, _ := value.(string)
+			if tc.want == "" {
+				if present {
+					t.Fatalf("reasoning_effort must be omitted, got %v", value)
+				}
+			} else if got != tc.want {
+				t.Fatalf("reasoning_effort=%q want %q", got, tc.want)
 			}
 		})
 	}
