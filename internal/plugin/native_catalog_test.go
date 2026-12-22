@@ -46,8 +46,10 @@ func TestRegisterNormalizesMIMEModalities(t *testing.T) {
 		t.Fatalf("static = %+v", static)
 	}
 	got := static.Models[0]
-	if !reflect.DeepEqual(got.SupportedInputModalities, []string{"text", "image", "audio", "video"}) ||
-		!reflect.DeepEqual(got.SupportedOutputModalities, []string{"text", "audio"}) {
-		t.Fatalf("model info = %+v", got)
+	if !reflect.DeepEqual(got.SupportedInputModalities, []string{"text", "image", "audio", "video"}) {
+		t.Errorf("input modalities = %v, want [text image audio video]", got.SupportedInputModalities)
+	}
+	if !reflect.DeepEqual(got.SupportedOutputModalities, []string{"text", "audio"}) {
+		t.Errorf("output modalities = %v, want [text audio]", got.SupportedOutputModalities)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 )
@@ -73,20 +74,15 @@ func TestLiveCatalogModalities(t *testing.T) {
 		t.Fatalf("decode JSON: %v", err)
 	}
 	want := modelID("deepseek-v4.1-flash")
+	bySlug := make(map[string][]string, len(catalog.Models))
 	for _, m := range catalog.Models {
-		if m.Slug != want {
-			continue
-		}
-		hasImage := false
-		for _, modality := range m.InputModalities {
-			if modality == "image" {
-				hasImage = true
-			}
-		}
-		if !hasImage {
-			t.Fatalf("%s input_modalities = %v, want image", want, m.InputModalities)
-		}
-		return
+		bySlug[m.Slug] = m.InputModalities
 	}
-	t.Fatalf("%s not listed", want)
+	modalities, ok := bySlug[want]
+	if !ok {
+		t.Fatalf("%s not listed", want)
+	}
+	if !slices.Contains(modalities, "image") {
+		t.Fatalf("%s input_modalities = %v, want image", want, modalities)
+	}
 }

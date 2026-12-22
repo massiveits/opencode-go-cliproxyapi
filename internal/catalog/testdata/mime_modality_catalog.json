@@ -1,0 +1,15 @@
+{"data":[
+{"id":"deepseek-v4.1-flash","recommended_api":"chat-completions",
+ "modalities":{"input":["text","image/jpeg","image/png","image/gif","image/webp"],"output":["text"]}},
+{"id":"glm-5.3-flash","recommended_api":"chat-completions",
+ "modalities":{"input":["text","image/jpeg","video/mp4","video/quicktime","audio/mpeg"],"output":["text"]}},
+{"id":"gpt-5.6-luna","recommended_api":"responses",
+ "modalities":{"input":["text","image/jpeg","application/pdf"],"output":["text"]}},
+{"id":"mixed-dupes","recommended_api":"messages",
+ "modalities":{"input":["audio/wav","text","image/png","image","video/mp4","video","audio","IMAGE/HEIC","application/pdf"],"output":["text","decision","decision"]}},
+{"id":"pdf-only","recommended_api":"chat-completions",
+ "modalities":{"input":["application/pdf"],"output":["application/pdf"]}},
+{"id":"case-mime","recommended_api":"chat-completions",
+ "modalities":{"input":[" IMAGE/HEIC "],"output":["text"]}},
+{"id":"flat-mime","recommended_api":"chat-completions","input_modalities":["text","image/webp"],"output_modalities":["text","audio/mpeg"]}
+]}
