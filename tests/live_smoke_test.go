@@ -851,3 +851,86 @@ func TestLiveEdgeCases(t *testing.T) {
 		t.Logf("Claude tool result image successfully accepted and routed to Chat Completions")
 	})
 }
+
+// TestLiveCatalogInputTokenLimit checks that the catalog's input limit reaches
+// Gemini metadata as a value below the Claude-visible context limit.
+func TestLiveCatalogInputTokenLimit(t *testing.T) {
+	client := &http.Client{Timeout: 30 * time.Second}
+	want := modelID("gpt-5.6-luna")
+
+	geminiReq, err := http.NewRequest(http.MethodGet, cpaHost+"/v1beta/models", nil)
+	if err != nil {
+		t.Fatalf("build gemini request: %v", err)
+	}
+	geminiReq.Header.Set("Authorization", "Bearer "+cpaKey)
+	geminiResp, err := client.Do(geminiReq)
+	if err != nil {
+		t.Fatalf("gemini request failed: %v", err)
+	}
+	defer geminiResp.Body.Close()
+	if geminiResp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(geminiResp.Body)
+		t.Fatalf("expected gemini HTTP 200, got %d: %s", geminiResp.StatusCode, string(body))
+	}
+	var gemini struct {
+		Models []struct {
+			Name            string `json:"name"`
+			InputTokenLimit int64  `json:"inputTokenLimit"`
+		} `json:"models"`
+	}
+	if err := json.NewDecoder(geminiResp.Body).Decode(&gemini); err != nil {
+		t.Fatalf("decode gemini JSON: %v", err)
+	}
+	geminiLimits := make(map[string]int64, len(gemini.Models))
+	for _, m := range gemini.Models {
+		geminiLimits[m.Name] = m.InputTokenLimit
+	}
+	inputLimit, ok := geminiLimits[want]
+	if !ok {
+		inputLimit, ok = geminiLimits["models/"+want]
+	}
+	if !ok || inputLimit <= 0 {
+		t.Fatalf("%s inputTokenLimit = %d (listed=%v), want positive", want, inputLimit, ok)
+	}
+
+	claudeReq, err := http.NewRequest(http.MethodGet, cpaHost+"/v1/models", nil)
+	if err != nil {
+		t.Fatalf("build claude request: %v", err)
+	}
+	claudeReq.Header.Set("Authorization", "Bearer "+cpaKey)
+	claudeReq.Header.Set("Anthropic-Version", "2023-06-01")
+	claudeResp, err := client.Do(claudeReq)
+	if err != nil {
+		t.Fatalf("claude request failed: %v", err)
+	}
+	defer claudeResp.Body.Close()
+	if claudeResp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(claudeResp.Body)
+		t.Fatalf("expected claude HTTP 200, got %d: %s", claudeResp.StatusCode, string(body))
+	}
+	var claude struct {
+		Data []struct {
+			ID             string `json:"id"`
+			DisplayName    string `json:"display_name"`
+			MaxInputTokens int64  `json:"max_input_tokens"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(claudeResp.Body).Decode(&claude); err != nil {
+		t.Fatalf("decode claude JSON: %v", err)
+	}
+	contextLimit := int64(0)
+	foundContext := false
+	for _, m := range claude.Data {
+		if m.ID == want || m.DisplayName == want {
+			contextLimit = m.MaxInputTokens
+			foundContext = true
+			break
+		}
+	}
+	if !foundContext || contextLimit <= 0 {
+		t.Fatalf("%s max_input_tokens = %d (listed=%v), want positive context limit", want, contextLimit, foundContext)
+	}
+	if inputLimit >= contextLimit {
+		t.Fatalf("%s inputTokenLimit = %d, want below context limit %d", want, inputLimit, contextLimit)
+	}
+}

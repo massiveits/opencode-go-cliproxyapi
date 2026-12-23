@@ -13,14 +13,15 @@ import (
 // shape: nested limit/modalities plus metadata the plugin does not act on
 // (capabilities, cost, provider api fields).
 const nativeCatalog = `{"data":[
-{"id":"glm-5.3","name":"GLM-5.3","recommended_api":"chat-completions","limit":{"context":204800,"output":131072},
+{"id":"glm-5.3","name":"GLM-5.3","recommended_api":"chat-completions","limit":{"context":204800,"input":163840,"output":131072},
  "modalities":{"input":["text","image"],"output":["text"]},
  "capabilities":{"reasoning":true,"tool_call":true},"cost":{"input":1,"output":3},
  "api":{"url":"https://example.invalid/v1","npm":"@ai-sdk/openai-compatible"}},
 {"id":"kimi-k3","recommended_api":"chat-completions","context_length":131072,"max_output_tokens":8192,"input_modes":["text"],"output_modes":["text"]},
-{"id":"qwen3.7-max","recommended_api":"messages","limit":{"context":262144,"output":65536},"context_length":1,"max_output_tokens":2,
+{"id":"qwen3.7-max","recommended_api":"messages","limit":{"context":262144,"input":200000,"output":65536},"context_length":1,"max_output_tokens":2,
  "modalities":{"input":["text"]},"input_modes":["audio"],"output_modalities":["text"]},
-{"id":"deepseek-v4","recommended_api":"chat-completions","limit":{"context":-5,"output":1.5},"context_length":64000,"max_output_tokens":4096},
+{"id":"gpt-5.6-luna","recommended_api":"responses","limit":{"context":1050000,"input":922000,"output":128000}},
+{"id":"deepseek-v4","recommended_api":"chat-completions","limit":{"context":-5,"input":0,"output":1.5},"context_length":64000,"max_output_tokens":4096},
 {"id":"minimax-m3","recommended_api":"messages","limit":"oops","modalities":{"input":[1]},"context_length":1000,"input_modalities":["text"]}
 ]}`
 
@@ -35,31 +36,34 @@ func nativeManager(t *testing.T, body string) *Manager {
 func TestNativeNestedMetadata(t *testing.T) {
 	m := nativeManager(t, nativeCatalog)
 	models := m.Models()
-	if len(models) != 5 {
+	if len(models) != 6 {
 		t.Fatalf("every entry must stay routable, got %d: %+v (unsupported %+v)", len(models), models, m.Unsupported())
 	}
 	for _, tc := range []struct {
-		id                   string
-		context, output      int64
-		inputModes, outModes []string
+		id                     string
+		context, input, output int64
+		inputModes, outModes   []string
 	}{
 		// Current native shape.
-		{"glm-5.3", 204800, 131072, []string{"text", "image"}, []string{"text"}},
+		{"glm-5.3", 204800, 163840, 131072, []string{"text", "image"}, []string{"text"}},
 		// Legacy flat shape remains supported.
-		{"kimi-k3", 131072, 8192, []string{"text"}, []string{"text"}},
+		{"kimi-k3", 131072, 0, 8192, []string{"text"}, []string{"text"}},
 		// Valid nested values win over flat ones; a missing nested list
 		// falls back to the flat field.
-		{"qwen3.7-max", 262144, 65536, []string{"text"}, []string{"text"}},
+		{"qwen3.7-max", 262144, 200000, 65536, []string{"text"}, []string{"text"}},
 		// Non-positive or fractional nested limits fall back to flat.
-		{"deepseek-v4", 64000, 4096, nil, nil},
+		{"deepseek-v4", 64000, 0, 4096, nil, nil},
 		// Malformed nested objects are ignored, not fatal.
-		{"minimax-m3", 1000, 0, []string{"text"}, nil},
+		{"minimax-m3", 1000, 0, 0, []string{"text"}, nil},
+		{"gpt-5.6-luna", 1050000, 922000, 128000, nil, nil},
 	} {
-		got := findModel(t, models, tc.id)
-		if got.ContextLimit != tc.context || got.OutputLimit != tc.output ||
-			!reflect.DeepEqual(got.InputModes, tc.inputModes) || !reflect.DeepEqual(got.OutputModes, tc.outModes) {
-			t.Errorf("%s: got context=%d output=%d in=%v out=%v", tc.id, got.ContextLimit, got.OutputLimit, got.InputModes, got.OutputModes)
-		}
+		t.Run(tc.id, func(t *testing.T) {
+			got := findModel(t, models, tc.id)
+			if got.ContextLimit != tc.context || got.InputLimit != tc.input || got.OutputLimit != tc.output ||
+				!reflect.DeepEqual(got.InputModes, tc.inputModes) || !reflect.DeepEqual(got.OutputModes, tc.outModes) {
+				t.Errorf("%s: got context=%d input=%d output=%d in=%v out=%v", tc.id, got.ContextLimit, got.InputLimit, got.OutputLimit, got.InputModes, got.OutputModes)
+			}
+		})
 	}
 
 	glm := findModel(t, models, "glm-5.3")
@@ -73,6 +77,7 @@ func TestNativeNestedMetadata(t *testing.T) {
 	warns := strings.Join(m.Warnings(), "\n")
 	for _, want := range []string{
 		`model "deepseek-v4": ignoring invalid limit.context`,
+		`model "deepseek-v4": ignoring invalid limit.input`,
 		`model "deepseek-v4": ignoring invalid limit.output`,
 		`model "minimax-m3": ignoring malformed limit metadata`,
 		`model "minimax-m3": ignoring malformed modalities metadata`,
@@ -81,7 +86,7 @@ func TestNativeNestedMetadata(t *testing.T) {
 			t.Errorf("missing diagnostic %q in:\n%s", want, warns)
 		}
 	}
-	if strings.Contains(warns, "glm-5.3") || strings.Contains(warns, "kimi-k3") || strings.Contains(warns, "qwen3.7-max") {
+	if strings.Contains(warns, "glm-5.3") || strings.Contains(warns, "kimi-k3") || strings.Contains(warns, "qwen3.7-max") || strings.Contains(warns, "gpt-5.6-luna") {
 		t.Errorf("valid entries must not warn:\n%s", warns)
 	}
 }
@@ -93,7 +98,7 @@ func TestNativeMetadataSurvivesSeedAndStaleRefresh(t *testing.T) {
 
 	seeded := newManager(testCfg(), fc)
 	seeded.SeedFrom(m)
-	if got := findModel(t, seeded.Models(), "glm-5.3"); got.ContextLimit != 204800 || len(got.InputModes) != 2 {
+	if got := findModel(t, seeded.Models(), "glm-5.3"); got.ContextLimit != 204800 || got.InputLimit != 163840 || len(got.InputModes) != 2 {
 		t.Fatalf("seeded snapshot lost native metadata: %+v", got)
 	}
 
@@ -101,7 +106,7 @@ func TestNativeMetadataSurvivesSeedAndStaleRefresh(t *testing.T) {
 	if err := m.Refresh(context.Background(), testKey); err == nil {
 		t.Fatal("expected refresh failure")
 	}
-	if got := findModel(t, m.Models(), "glm-5.3"); got.OutputLimit != 131072 {
+	if got := findModel(t, m.Models(), "glm-5.3"); got.InputLimit != 163840 || got.OutputLimit != 131072 {
 		t.Fatalf("stale snapshot lost native metadata: %+v", got)
 	}
 }

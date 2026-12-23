@@ -3,6 +3,7 @@
 ### Changes
 
 - Restore namespaced tool identity on the native Responses passthrough path: flattened wire names such as `mcp__cua_repl__js` now come back as leaf name plus `namespace` on non-streaming outputs, `response.output_item.added`/`.done`, `response.function_call_arguments.done`, and the terminal `response.completed` output, so Codex can dispatch them instead of rejecting with `unsupported call`.
+- Preserve the OpenCode Go catalog `limit.input` value in registered model metadata as `InputTokenLimit`. The plugin logs a warning for invalid values and leaves the field at zero.
 
 ## Upgrade Notes
 

@@ -422,6 +422,7 @@ func (m *Manager) handleModels() ([]byte, error) {
 				OwnedBy:                   ProviderID,
 				DisplayName:               rec.DisplayName,
 				ContextLength:             rec.ContextLimit,
+				InputTokenLimit:           rec.InputLimit,
 				MaxCompletionTokens:       rec.OutputLimit,
 				SupportedInputModalities:  rec.InputModes,
 				SupportedOutputModalities: rec.OutputModes,

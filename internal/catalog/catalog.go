@@ -69,6 +69,7 @@ type ModelRecord struct {
 	Protocol     Route
 	EndpointPath string
 	ContextLimit int64
+	InputLimit   int64
 	OutputLimit  int64
 	InputModes   []string
 	OutputModes  []string
@@ -300,6 +301,7 @@ func (m *Manager) swap(entries []rawModel, extraWarns ...string) {
 			Protocol:     route,
 			EndpointPath: endpoint,
 			ContextLimit: meta.contextLimit,
+			InputLimit:   meta.inputLimit,
 			OutputLimit:  meta.outputLimit,
 			InputModes:   meta.inputModes,
 			OutputModes:  meta.outputModes,
@@ -423,19 +425,18 @@ func firstNonEmpty(lists ...[]string) []string {
 }
 
 type modelMetadata struct {
-	contextLimit, outputLimit int64
-	inputModes, outputModes   []string
+	contextLimit, inputLimit, outputLimit int64
+	inputModes, outputModes               []string
 }
 
-// nativeMetadata resolves limits and modalities. A valid nested native value
-// (limit.context/output, modalities.input/output) takes precedence over the
-// legacy flat fields, which remain the fallback. Limits must be positive
-// integers; anything else is ignored with a diagnostic. Only these fields
-// are read: capability flags such as reasoning do not imply effort levels.
+// nativeMetadata resolves limits and modalities. Nested limit.context/input/
+// output and modalities.input/output take precedence over legacy flat fields
+// where defined. Non-positive or non-integer limits are ignored with a
+// diagnostic; capability flags such as reasoning do not imply effort levels.
 func nativeMetadata(e rawModel) (modelMetadata, []string) {
 	var warns []string
 	var limit struct {
-		Context, Output any
+		Context, Input, Output any
 	}
 	if len(e.Limit) > 0 && string(e.Limit) != "null" {
 		if err := json.Unmarshal(e.Limit, &limit); err != nil {
@@ -465,6 +466,7 @@ func nativeMetadata(e rawModel) (modelMetadata, []string) {
 	}
 	return modelMetadata{
 		contextLimit: pick("context", limit.Context, e.ContextLength),
+		inputLimit:   pick("input", limit.Input, 0),
 		outputLimit:  pick("output", limit.Output, e.MaxOutputTokens),
 		inputModes:   firstNonEmpty(modalities.Input, e.InputModes, e.InputModalities),
 		outputModes:  firstNonEmpty(modalities.Output, e.OutputModes, e.OutputModalities),
