@@ -996,6 +996,9 @@ func TestResponsesEventEmitter(t *testing.T) {
 		t.Fatalf("completed type = %v", done["type"])
 	}
 	resp = done["response"].(map[string]any)
+	if _, has := resp["incomplete_details"]; has {
+		t.Fatalf("completed response carries incomplete_details: %v", resp)
+	}
 	if resp["id"] != "r1" || resp["model"] != "m1" || resp["status"] != "completed" ||
 		len(resp["output"].([]any)) != 0 {
 		t.Fatalf("completed response = %v", resp)

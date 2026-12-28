@@ -4,6 +4,7 @@
 
 - Read context/output limits and modalities from the nested `limit` and `modalities` objects in the OpenCode Go `/models` catalog, so registered models carry them again. Flat fields remain a fallback; malformed or non-positive values are ignored with a diagnostic. Without the limits, clients fell back to small output caps (from upstream v0.2.3).
 - Preserve DeepSeek `reasoning_content` across Responses tool turns on Chat Completions routes: streamed and non-streamed responses return it as a reasoning output item, which is restored to the matching assistant turn on replay. Assistant turns with no recoverable reasoning send an empty `reasoning_content` to DeepSeek models. Foreign reasoning summaries and encrypted reasoning are not replayed as full reasoning. (from upstream v0.2.3)
+- End responses that hit the output token limit with `response.incomplete` and `incomplete_details.reason: max_output_tokens` on Chat Completions and Messages routes (non-streaming responses carry the same details). They were sent as `response.completed` without a reason, so OpenCode treated them as normal empty responses and stopped with `Response remained empty after two continuations`.
 
 ## Native quota provider
 

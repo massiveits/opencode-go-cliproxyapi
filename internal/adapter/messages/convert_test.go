@@ -160,7 +160,7 @@ func TestConvertMessagesToResponsesMaxTokensIncomplete(t *testing.T) {
 	if eErr != nil {
 		t.Fatalf("convert: %v", eErr)
 	}
-	if !strings.Contains(string(out), `"status":"incomplete"`) {
+	if !strings.Contains(string(out), `"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}`) {
 		t.Fatalf("max_tokens not mapped to incomplete: %s", out)
 	}
 }

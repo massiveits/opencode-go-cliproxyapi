@@ -457,7 +457,7 @@ func TestStreamResponsesMaxTokensToolsIncomplete(t *testing.T) {
 	if eErr != nil || !done {
 		t.Fatalf("done=%v err=%v", done, eErr)
 	}
-	completed := namedEvents(t, events)["response.completed"][0]["response"].(map[string]any)
+	completed := namedEvents(t, events)["response.incomplete"][0]["response"].(map[string]any)
 	if got := completed["status"]; got != "incomplete" {
 		t.Errorf("status = %v, want incomplete", got)
 	}
@@ -482,8 +482,9 @@ func TestStreamResponsesTerminalStatusShape(t *testing.T) {
 		if eErr != nil || !done {
 			t.Fatalf("done=%v err=%v", done, eErr)
 		}
-		resp := namedEvents(t, events)["response.completed"][0]["response"].(map[string]any)
-		if resp["object"] != "response" || resp["status"] != "incomplete" {
+		resp := namedEvents(t, events)["response.incomplete"][0]["response"].(map[string]any)
+		if resp["object"] != "response" || resp["status"] != "incomplete" ||
+			resp["incomplete_details"].(map[string]any)["reason"] != "max_output_tokens" {
 			t.Fatalf("terminal shape = %v", resp)
 		}
 	})

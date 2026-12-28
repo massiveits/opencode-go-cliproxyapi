@@ -639,7 +639,7 @@ func TestStreamConverterResponsesVariants(t *testing.T) {
 			`data: [DONE]`)
 		var completed sseEvt
 		for _, e := range evs {
-			if e.Name == "response.completed" {
+			if e.Name == "response.incomplete" {
 				completed = e
 			}
 		}
@@ -722,7 +722,7 @@ func TestStreamConverterTerminalReasonToolsOutrankLength(t *testing.T) {
 			`data: [DONE]`)
 		var completed sseEvt
 		for _, e := range evs {
-			if e.Name == "response.completed" {
+			if e.Name == "response.incomplete" {
 				completed = e
 			}
 		}
@@ -1237,5 +1237,39 @@ func TestStreamResponsesCustomToolRestored(t *testing.T) {
 	output := completed["response"].(map[string]any)["output"].([]any)
 	if len(output) != 1 || output[0].(map[string]any)["type"] != "custom_tool_call" || output[0].(map[string]any)["input"] != "ls -la" {
 		t.Fatalf("terminal output = %v", output)
+	}
+}
+
+// A reasoning model can spend its whole output budget before answering. The
+// client must see the reasoning and the truncation reason, not an empty
+// response that looks like a normal stop.
+func TestStreamConverterResponsesReasoningOnlyTruncation(t *testing.T) {
+	sc := NewStreamConverter("openai-response")
+	evs := feedAll(t, sc,
+		`data: {"id":"r","model":"m","choices":[{"delta":{"role":"assistant","reasoning_content":"think "}}]}`,
+		`data: {"choices":[{"delta":{"reasoning_content":"more"}}]}`,
+		`data: {"choices":[{"delta":{},"finish_reason":"length"}]}`,
+		`data: [DONE]`)
+	var reasoning strings.Builder
+	for _, e := range evs {
+		if e.Name == "response.reasoning_summary_text.delta" {
+			reasoning.WriteString(e.Data["delta"].(string))
+		}
+	}
+	if reasoning.String() != "think more" {
+		t.Fatalf("reasoning deltas = %q", reasoning.String())
+	}
+	last := evs[len(evs)-1]
+	if last.Name != "response.incomplete" || last.Data["type"] != "response.incomplete" {
+		t.Fatalf("terminal event = %+v", last)
+	}
+	resp := last.Data["response"].(map[string]any)
+	details, _ := resp["incomplete_details"].(map[string]any)
+	if resp["status"] != "incomplete" || details["reason"] != "max_output_tokens" {
+		t.Fatalf("terminal response = %v", resp)
+	}
+	output := resp["output"].([]any)
+	if len(output) != 1 || output[0].(map[string]any)["type"] != "reasoning" {
+		t.Fatalf("output = %v", output)
 	}
 }

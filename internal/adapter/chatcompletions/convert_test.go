@@ -267,7 +267,8 @@ func TestConvertNonStreamResponsesVariants(t *testing.T) {
 	t.Run("length maps to incomplete", func(t *testing.T) {
 		m := mustConvert(t, "openai-response",
 			`{"choices":[{"finish_reason":"length","message":{"role":"assistant","content":"cut"}}],"usage":{"prompt_tokens":2,"completion_tokens":3}}`)
-		if m["status"] != "incomplete" {
+		if m["status"] != "incomplete" ||
+			m["incomplete_details"].(map[string]any)["reason"] != "max_output_tokens" {
 			t.Fatalf("status wrong: %v", m)
 		}
 	})

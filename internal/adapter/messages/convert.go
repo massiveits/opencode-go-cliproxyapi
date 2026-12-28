@@ -169,12 +169,13 @@ func claudeToResponses(body []byte, tools ...*shared.ResponseTools) ([]byte, *er
 	// items already carry the tool signal (FR-006).
 	status := shared.ResponseStatusFromClaudeStop(resp.StopReason)
 	out := shared.ResponsesResult{
-		ID:     resp.ID,
-		Object: "response",
-		Model:  resp.Model,
-		Status: status,
-		Output: []any{},
-		Usage:  shared.NewResponsesUsageFrom(resp.Usage.InputTokens+valueOrZero(resp.Usage.CacheRead)+valueOrZero(resp.Usage.CacheCreation), resp.Usage.OutputTokens, shared.UsageDetails{CachedTokens: resp.Usage.CacheRead, CacheWriteTokens: resp.Usage.CacheCreation}),
+		ID:                resp.ID,
+		Object:            "response",
+		Model:             resp.Model,
+		Status:            status,
+		IncompleteDetails: shared.IncompleteDetailsFor(status),
+		Output:            []any{},
+		Usage:             shared.NewResponsesUsageFrom(resp.Usage.InputTokens+valueOrZero(resp.Usage.CacheRead)+valueOrZero(resp.Usage.CacheCreation), resp.Usage.OutputTokens, shared.UsageDetails{CachedTokens: resp.Usage.CacheRead, CacheWriteTokens: resp.Usage.CacheCreation}),
 	}
 	oa := shared.NewOutputAssembler(resp.ID, tools...)
 	for _, blk := range resp.Content {

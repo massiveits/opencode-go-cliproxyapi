@@ -792,17 +792,36 @@ func (e ResponsesEventEmitter) ItemDone(outputIndex int, item any) []byte {
 	})
 }
 
-// Completed renders the terminal response.completed event: status from the
-// route's status mapping, usage always attached (F-R6), and output items
-// rendered by the caller through OutputAssembler.
+// Completed renders the terminal event: status from the route's status
+// mapping, usage always attached (F-R6), and output items rendered by the
+// caller through OutputAssembler. A truncated response ends with
+// response.incomplete plus its reason; clients that read only the reason
+// (OpenCode) otherwise take the truncation for a normal stop.
 func (e ResponsesEventEmitter) Completed(status string, usage ResponsesUsage, output []any) []byte {
-	return SSEEvent("response.completed", map[string]any{
-		"type": "response.completed",
-		"response": map[string]any{
-			"id": e.ID, "object": "response", "model": e.Model, "status": status,
-			"usage": usage, "output": output,
-		},
-	})
+	event := "response.completed"
+	response := map[string]any{
+		"id": e.ID, "object": "response", "model": e.Model, "status": status,
+		"usage": usage, "output": output,
+	}
+	if details := IncompleteDetailsFor(status); details != nil {
+		event = "response.incomplete"
+		response["incomplete_details"] = details
+	}
+	return SSEEvent(event, map[string]any{"type": event, "response": response})
+}
+
+// ResponsesIncompleteDetails says why a Responses result is incomplete.
+type ResponsesIncompleteDetails struct {
+	Reason string `json:"reason"`
+}
+
+// IncompleteDetailsFor returns the details for an incomplete status, or nil.
+// The status mappings yield incomplete only for output-token truncation.
+func IncompleteDetailsFor(status string) *ResponsesIncompleteDetails {
+	if status != "incomplete" {
+		return nil
+	}
+	return &ResponsesIncompleteDetails{Reason: "max_output_tokens"}
 }
 
 // RedactedSnippet bearer-redacts and truncates a payload snippet for error
@@ -1024,12 +1043,13 @@ func ClaudeUsage(input, output int64, cacheRead, cacheWrite *int64) map[string]a
 // Completions and Messages routes byte-identical in structure
 // (including the model field).
 type ResponsesResult struct {
-	ID     string         `json:"id"`
-	Object string         `json:"object"`
-	Model  string         `json:"model"`
-	Status string         `json:"status"`
-	Output []any          `json:"output"`
-	Usage  ResponsesUsage `json:"usage"`
+	ID                string                      `json:"id"`
+	Object            string                      `json:"object"`
+	Model             string                      `json:"model"`
+	Status            string                      `json:"status"`
+	IncompleteDetails *ResponsesIncompleteDetails `json:"incomplete_details,omitempty"`
+	Output            []any                       `json:"output"`
+	Usage             ResponsesUsage              `json:"usage"`
 }
 
 // RespTool is a Responses function declaration or a namespace of declarations.
